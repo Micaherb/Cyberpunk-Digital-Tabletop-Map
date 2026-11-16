@@ -258,12 +258,40 @@ def build_output(
     *,
     page_url: str,
     data_url: str,
+    icon_manifest: dict | None = None,
 ) -> tuple[dict, dict, dict, dict]:
     map_data = extract_js_json(page_html, "window.mapData = ")
-    sprite_positions = extract_js_json(page_html, "const MARKER_SPRITE_POSITIONS_V3 = ")
-    sprite_url = extract_js_string(page_html, "MARKER_IMAGES_URL")
-    sprite_width = extract_js_integer(page_html, "MARKER_IMAGES_WIDTH")
-    sprite_height = extract_js_integer(page_html, "MARKER_IMAGES_HEIGHT")
+    if icon_manifest:
+        atlas = icon_manifest.get("atlas", {})
+        category_icons = icon_manifest.get("categories", {})
+        marker_icons = icon_manifest.get("markers", {})
+        if not isinstance(atlas, dict) or not isinstance(category_icons, dict) or not isinstance(marker_icons, dict):
+            raise ValueError("Icon manifest contains invalid atlas or category data")
+
+        sprite_positions = {}
+        for category_id, category_icon in category_icons.items():
+            if not isinstance(category_icon, dict):
+                continue
+            marker = marker_icons.get(category_icon.get("marker"))
+            if not isinstance(marker, dict):
+                continue
+            sprite_positions[str(category_id)] = {
+                "x": marker["x"],
+                "y": marker["y"],
+                "width": marker["w"],
+                "height": marker["h"],
+                "pixelRatio": marker.get("ratio") or 1,
+            }
+        sprite_url = atlas.get("url")
+        sprite_width = atlas.get("width")
+        sprite_height = atlas.get("height")
+        if not isinstance(sprite_url, str) or not isinstance(sprite_width, int) or not isinstance(sprite_height, int):
+            raise ValueError("Icon manifest contains an invalid atlas")
+    else:
+        sprite_positions = extract_js_json(page_html, "const MARKER_SPRITE_POSITIONS_V3 = ")
+        sprite_url = extract_js_string(page_html, "MARKER_IMAGES_URL")
+        sprite_width = extract_js_integer(page_html, "MARKER_IMAGES_WIDTH")
+        sprite_height = extract_js_integer(page_html, "MARKER_IMAGES_HEIGHT")
 
     sprite_ratios = {
         int(sprite.get("pixelRatio") or 1)
@@ -457,12 +485,20 @@ def main() -> int:
         page_html = fetch_text(args.page_url, accept="text/html,application/xhtml+xml", timeout=args.timeout)
         api_text = fetch_text(args.data_url, accept="application/json", timeout=args.timeout)
         api_payload = json.loads(api_text)
+        game_data = extract_js_json(page_html, "window.game = ")
+        icon_manifest_url = game_data.get("config", {}).get("icon_manifest_url")
+        icon_manifest = None
+        if isinstance(icon_manifest_url, str) and icon_manifest_url:
+            icon_manifest = json.loads(
+                fetch_text(icon_manifest_url, accept="application/json", timeout=args.timeout)
+            )
         output, details, summary, sprite = build_output(
             api_payload,
             page_html,
             current,
             page_url=args.page_url,
             data_url=args.data_url,
+            icon_manifest=icon_manifest,
         )
         sprite_payload = fetch_binary(sprite["url"], accept="image/png", timeout=args.timeout)
         actual_sprite_size = png_dimensions(sprite_payload)
