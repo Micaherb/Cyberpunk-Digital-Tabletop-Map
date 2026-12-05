@@ -34,7 +34,7 @@ def initialize_database():
             CREATE TABLE IF NOT EXISTS marked_locations (
                 map_id INTEGER NOT NULL,
                 location_id TEXT NOT NULL,
-                found INTEGER NOT NULL DEFAULT 1 CHECK (found IN (0, 1)),
+                important INTEGER NOT NULL DEFAULT 1 CHECK (important IN (0, 1)),
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (map_id, location_id)
             );
@@ -57,6 +57,11 @@ def initialize_database():
                 ON custom_markers (map_id);
             """
         )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(marked_locations)")}
+        if "found" in columns and "important" not in columns:
+            db.execute("ALTER TABLE marked_locations RENAME COLUMN found TO important")
+        elif "found" in columns and "important" in columns:
+            raise RuntimeError("marked_locations contains both found and important columns")
 
 
 def marker_from_row(row):
@@ -139,13 +144,13 @@ class ApiHandler(BaseHTTPRequestHandler):
             map_id = int(match.group(1))
             with connect() as db:
                 rows = db.execute(
-                    "SELECT location_id FROM marked_locations WHERE map_id = ? AND found = 1",
+                    "SELECT location_id FROM marked_locations WHERE map_id = ? AND important = 1",
                     (map_id,),
                 ).fetchall()
-            locations = {row["location_id"]: True for row in rows}
+            important = {row["location_id"]: True for row in rows}
             return self.send_json(200, {
-                "locations": locations,
-                "gameLocationsCount": len(locations),
+                "important": important,
+                "importantLocationsCount": len(important),
                 "hasPro": False,
                 "trackedCategoryIds": [],
                 "suggestions": [],
@@ -178,13 +183,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                 map_id = self.map_id_from(query, payload)
                 with connect() as db:
                     db.execute(
-                        """INSERT INTO marked_locations (map_id, location_id, found, updated_at)
+                        """INSERT INTO marked_locations (map_id, location_id, important, updated_at)
                            VALUES (?, ?, 1, ?)
                            ON CONFLICT(map_id, location_id)
-                           DO UPDATE SET found = 1, updated_at = excluded.updated_at""",
+                           DO UPDATE SET important = 1, updated_at = excluded.updated_at""",
                         (map_id, location_id, utc_now()),
                     )
-                return self.send_json(200, {"locationId": location_id, "found": True})
+                return self.send_json(200, {"locationId": location_id, "important": True})
 
             if marker_match:
                 marker_id = unquote(marker_match.group(1))
@@ -225,7 +230,10 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             if path == "/api/v1/user/import":
                 map_id = int(payload.get("mapId", DEFAULT_MAP_ID))
-                locations = [str(value) for value in payload.get("found", [])]
+                important_values = payload.get("important", payload.get("found", []))
+                if not isinstance(important_values, list):
+                    raise ValueError("important must be an array")
+                important = [str(value) for value in important_values]
                 custom_values = payload.get("custom", [])
                 if not isinstance(custom_values, list) or not all(isinstance(value, dict) for value in custom_values):
                     raise ValueError("custom must be an array of marker objects")
@@ -235,8 +243,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     db.execute("DELETE FROM marked_locations WHERE map_id = ?", (map_id,))
                     db.execute("DELETE FROM custom_markers WHERE map_id = ?", (map_id,))
                     db.executemany(
-                        "INSERT INTO marked_locations (map_id, location_id, found, updated_at) VALUES (?, ?, 1, ?)",
-                        [(map_id, location_id, now) for location_id in locations],
+                        "INSERT INTO marked_locations (map_id, location_id, important, updated_at) VALUES (?, ?, 1, ?)",
+                        [(map_id, location_id, now) for location_id in important],
                     )
                     db.executemany(
                         """INSERT INTO custom_markers
@@ -244,7 +252,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         [(marker["id"], map_id, marker["name"], marker["type_slug"], marker["latitude"], marker["longitude"], marker["notes"], now, now) for marker in markers],
                     )
-                return self.send_json(200, {"locations": len(locations), "customMarkers": len(markers)})
+                return self.send_json(200, {"important": len(important), "customMarkers": len(markers)})
         except (ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
             return self.send_json(400, {"error": str(error)})
         return self.send_json(404, {"error": "not found"})
@@ -260,7 +268,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 location_id = unquote(location_match.group(1))
                 with connect() as db:
                     db.execute("DELETE FROM marked_locations WHERE map_id = ? AND location_id = ?", (map_id, location_id))
-                return self.send_json(200, {"locationId": location_id, "found": False})
+                return self.send_json(200, {"locationId": location_id, "important": False})
 
             if path == "/api/v1/user/locations":
                 with connect() as db:

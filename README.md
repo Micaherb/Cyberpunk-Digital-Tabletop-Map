@@ -1,8 +1,8 @@
 # Night City Interactive Map
 
-A self-hosted interactive map for Cyberpunk 2077 collectors who want to track everything they discover across Night City without a subscription or an arbitrary found-item limit.
+A self-hosted interactive map for Cyberpunk 2077 collectors who want to track locations across Night City without a subscription or an arbitrary tracking limit.
 
-The application includes 720 locations across 17 populated marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent found status, custom markers, and JSON backup/restore.
+The application includes 720 locations across 17 populated marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent importance marks, custom markers, and JSON backup/restore.
 
 > [!IMPORTANT]
 > ### A note to the developers at MapGenie and IGN
@@ -27,13 +27,9 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 
 ![Night City satellite map showing missing locations](docs/screenshots/satellite-view.png)
 
-### Cleanup view for missed related loot
+### Earlier progress view with related-loot progress
 
-![Cleanup view highlighting found activities with missing related loot](docs/screenshots/cleanup-view.png)
-
-### Found-only view with related-loot progress
-
-![Found-only view with inline related-loot progress and collection controls](docs/screenshots/found-view.png)
+![Earlier progress view with inline related-loot progress and collection controls](docs/screenshots/found-view.png)
 
 ## Features
 
@@ -45,9 +41,8 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Vehicle Contract and Side Job markers are included under Gig; empty Main Job Objective and Point of Interest categories remain available
 - Rich location descriptions and clickable links between related locations
 - Inline collected/missing status and one-click progress controls for related loot
-- Search, category, and progress filters with All, Found-only, Missing-only, and Cleanup views
-- Cleanup mode highlights found activities that still contain uncollected related loot
-- Unlimited found-location tracking
+- Search, category, and importance filters with All, Highlight Important, and Only Important views
+- Unlimited important-location tracking
 - Add, edit, and delete personal map markers
 - Import and export progress as JSON
 - Persistent SQLite storage instead of browser sessions
@@ -200,7 +195,7 @@ The updater preserves local category overrides. MapGenie category `1724` is disp
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores found locations and custom markers |
+| SQLite | Stores importance marks and custom markers |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.
@@ -223,7 +218,7 @@ docker compose logs traefik
 
 ## API
 
-The found-location routes follow the same basic shape used by the original map:
+The importance-marking routes follow the same basic shape used by the original map:
 
 ```text
 GET    /api/v1/user/map-data/115

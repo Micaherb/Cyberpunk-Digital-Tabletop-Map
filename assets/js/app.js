@@ -6,17 +6,18 @@
   const MAP_ID = 115;
   const $ = selector => document.querySelector(selector);
   const legacyState = loadJson(LEGACY_STORAGE_KEY, {});
-  const preferences = loadJson(PREFERENCES_KEY, { hiddenTypes: [], hideFound: false, layer: "map" });
-  const savedProgressFilter = ["all", "found", "missing", "cleanup"].includes(preferences.progressFilter)
-    ? preferences.progressFilter
-    : preferences.hideFound ? "missing" : "all";
+  const preferences = loadJson(PREFERENCES_KEY, { hiddenTypes: [], layer: "map" });
+  const legacyProgressFilter = preferences.progressFilter === "found" ? "important" : null;
+  const progressFilter = legacyProgressFilter || preferences.progressFilter;
+  const savedProgressFilter = ["all", "highlight-important", "important"].includes(progressFilter)
+    ? progressFilter
+    : "highlight-important";
   const legacyLayer = Number(preferences.layer) === 1 ? "satellite" : "map";
   const savedLayer = ["map", "satellite", "hdSatellite"].includes(preferences.layer) ? preferences.layer : legacyLayer;
   const state = { custom: [], hiddenTypes: preferences.hiddenTypes || [], progressFilter: savedProgressFilter, layer: savedLayer };
   const elements = {
     sidebar: $("#sidebar"), filters: $("#filters"), search: $("#searchInput"), details: $("#details"),
-    foundCount: $("#foundCount"), totalCount: $("#totalCount"), progressBar: $("#progressBar"),
-    progressFilters: [...document.querySelectorAll("[data-progress-filter]")], cleanupHint: $("#cleanupHint"),
+    progressFilters: [...document.querySelectorAll("[data-progress-filter]")],
     visibleLabel: $("#visibleLabel"), addHint: $("#addHint"), toast: $("#toast")
   };
 
@@ -36,9 +37,7 @@
   let entryById = new Map();
   let entryBySlug = new Map();
   let activeTypes = new Set();
-  let found = new Set();
-  let cleanupKeys = new Set();
-  let cleanupParentKeys = new Set();
+  let important = new Set();
   let selectedId = null;
   let addMode = false;
   let toastTimer;
@@ -89,8 +88,8 @@
     rootStyle.setProperty("--sidebar-marker-sprite-height", `${height * sidebarScale}px`);
   }
 
-  function pinHtml(type, isFound = false, isCleanupMissing = false) {
-    const classes = `${isFound ? "found" : ""} ${isCleanupMissing ? "cleanup-missing" : ""}`.trim();
+  function pinHtml(type, isDimmed = false) {
+    const classes = isDimmed ? "not-important" : "";
     if (!type?.icon) return `<div class="custom-pin ${classes}">+</div>`;
     return `<div class="map-pin ${classes}" style="background-position:-${type.icon.offsetX}px -${type.icon.offsetY}px"></div>`;
   }
@@ -98,14 +97,14 @@
   function markerIcon(item) {
     const type = typeBySlug.get(item.type);
     const key = progressKey(item);
-    const isFound = found.has(key);
-    const isCleanupMissing = state.progressFilter === "cleanup" && cleanupKeys.has(key) && !isFound;
+    const isImportant = important.has(key);
+    const isDimmed = state.progressFilter === "highlight-important" && !isImportant;
     if (item.custom || !type?.icon) {
-      return L.divIcon({ className: "", html: pinHtml(null, isFound, isCleanupMissing), iconSize: [30, 39], iconAnchor: [15, 39] });
+      return L.divIcon({ className: "", html: pinHtml(null, isDimmed), iconSize: [30, 39], iconAnchor: [15, 39] });
     }
     return L.divIcon({
       className: "",
-      html: pinHtml(type, isFound, isCleanupMissing),
+      html: pinHtml(type, isDimmed),
       iconSize: [type.icon.width, type.icon.height],
       iconAnchor: [type.icon.anchorX ?? type.icon.width / 2, type.icon.anchorY ?? type.icon.height]
     });
@@ -197,30 +196,11 @@
     return [...ids];
   }
 
-  function refreshCleanupState() {
-    cleanupKeys = new Set();
-    cleanupParentKeys = new Set();
-    for (const parentKey of found) {
-      const parent = entryBySlug.get(String(parentKey))?.item;
-      if (!parent) continue;
-      const relatedItems = relatedLocationIds(locationDetails[String(parent.slug)]?.description)
-        .map(slug => entryBySlug.get(slug)?.item)
-        .filter(Boolean);
-      const missingItems = relatedItems.filter(item => !found.has(progressKey(item)));
-      if (!missingItems.length) continue;
-      cleanupParentKeys.add(progressKey(parent));
-      cleanupKeys.add(progressKey(parent));
-      missingItems.forEach(item => cleanupKeys.add(progressKey(item)));
-    }
-  }
-
   function isVisible(item, query) {
     if (!item.custom && !activeTypes.has(item.type)) return false;
     if (item.custom && !activeTypes.has("custom")) return false;
-    const isFound = found.has(progressKey(item));
-    if (state.progressFilter === "found" && !isFound) return false;
-    if (state.progressFilter === "missing" && isFound) return false;
-    if (state.progressFilter === "cleanup" && !cleanupKeys.has(progressKey(item))) return false;
+    const isImportant = important.has(progressKey(item));
+    if (state.progressFilter === "important" && !isImportant) return false;
     if (!query) return true;
     const typeName = typeBySlug.get(item.type)?.name || "Custom";
     return `${item.name} ${typeName} ${item.notes || ""}`.toLocaleLowerCase("en").includes(query);
@@ -228,14 +208,13 @@
 
   function renderMarkers() {
     const query = elements.search.value.trim().toLocaleLowerCase("en");
-    refreshCleanupState();
     filteredEntries = entries.filter(entry => isVisible(entry.item, query));
     for (const entry of filteredEntries) {
       entry.marker.setIcon(markerIcon(entry.item));
     }
     renderViewportMarkers();
     elements.visibleLabel.textContent = `${filteredEntries.length.toLocaleString("en-US")} locations`;
-    renderProgress();
+    renderImportanceFilter();
   }
 
   function renderViewportMarkers() {
@@ -312,23 +291,12 @@
     }
   }
 
-  function renderProgress() {
-    const total = data.markers.length + state.custom.length;
-    const currentIds = new Set(entries.map(entry => progressKey(entry.item)));
-    const completed = [...found].filter(id => currentIds.has(id)).length;
-    elements.foundCount.textContent = completed.toLocaleString("en-US");
-    elements.totalCount.textContent = ` / ${total.toLocaleString("en-US")} found`;
-    elements.progressBar.style.width = `${total ? completed / total * 100 : 0}%`;
+  function renderImportanceFilter() {
     elements.progressFilters.forEach(button => {
       const isActive = button.dataset.progressFilter === state.progressFilter;
       button.classList.toggle("active", isActive);
       button.setAttribute("aria-pressed", String(isActive));
     });
-    const missingRelatedCount = cleanupKeys.size - cleanupParentKeys.size;
-    elements.cleanupHint.hidden = state.progressFilter !== "cleanup";
-    elements.cleanupHint.textContent = cleanupParentKeys.size
-      ? `${cleanupParentKeys.size.toLocaleString("en-US")} found location${cleanupParentKeys.size === 1 ? "" : "s"} · ${missingRelatedCount.toLocaleString("en-US")} missing related item${missingRelatedCount === 1 ? "" : "s"}`
-      : "No missing related items under found locations.";
   }
 
   function renderFilters() {
@@ -395,11 +363,11 @@
         const locationId = localMatch[1];
         const relatedItem = entryBySlug.get(locationId)?.item;
         if (locationControls && relatedItem) {
-          const isCollected = found.has(progressKey(relatedItem));
+          const isCollected = important.has(progressKey(relatedItem));
           html += `<span class="location-reference">
             <button type="button" class="location-link location-link-card" data-location-id="${locationId}">${label}</button>
-            <button type="button" class="location-found-toggle ${isCollected ? "is-found" : ""}" data-found-location-id="${locationId}" aria-pressed="${isCollected}" aria-label="${isCollected ? "Remove collected mark from" : "Mark as collected:"} ${labelAttribute}">
-              <span class="location-found-icon" aria-hidden="true">${isCollected ? "✓" : "○"}</span>
+            <button type="button" class="location-collected-toggle ${isCollected ? "is-collected" : ""}" data-collected-location-id="${locationId}" aria-pressed="${isCollected}" aria-label="${isCollected ? "Remove collected mark from" : "Mark as collected:"} ${labelAttribute}">
+              <span class="location-collected-icon" aria-hidden="true">${isCollected ? "✓" : "○"}</span>
               <span>${isCollected ? "Collected" : "Missing"}</span>
             </button>
           </span>`;
@@ -464,7 +432,7 @@
       summary.innerHTML = "";
       return;
     }
-    const collected = relatedItems.filter(item => found.has(progressKey(item))).length;
+    const collected = relatedItems.filter(item => important.has(progressKey(item))).length;
     const percent = collected / relatedItems.length * 100;
     summary.hidden = false;
     summary.innerHTML = `<div class="detail-related-heading"><span>Related progress</span><strong>${collected} / ${relatedItems.length} collected</strong></div>
@@ -487,11 +455,8 @@
       activeTypes.add(entry.item.type);
       filtersChanged = true;
     }
-    const entryIsFound = found.has(progressKey(entry.item));
-    const hiddenByProgress =
-      (state.progressFilter === "found" && !entryIsFound) ||
-      (state.progressFilter === "missing" && entryIsFound) ||
-      (state.progressFilter === "cleanup" && !cleanupKeys.has(progressKey(entry.item)));
+    const entryIsImportant = important.has(progressKey(entry.item));
+    const hiddenByProgress = state.progressFilter === "important" && !entryIsImportant;
     if (hiddenByProgress) {
       state.progressFilter = "all";
       filtersChanged = true;
@@ -546,9 +511,9 @@
     descriptionElement.innerHTML = renderMarkdown(description || "");
     descriptionElement.hidden = !description?.trim();
     renderRelatedSummary(description || "");
-    const isFound = found.has(progressKey(item));
-    detailElement("#foundButton").textContent = isFound ? "Found ✓" : "Mark as found";
-    detailElement("#foundButton").classList.toggle("is-found", isFound);
+    const isImportant = important.has(progressKey(item));
+    detailElement("#importantButton").textContent = isImportant ? "Important" : "Mark as important";
+    detailElement("#importantButton").classList.toggle("is-important", isImportant);
     detailElement("#editCustomButton").hidden = !item.custom;
     detailElement("#deleteCustomButton").hidden = !item.custom;
     elements.details.hidden = false;
@@ -568,21 +533,21 @@
     elements.details.hidden = true;
   }
 
-  async function toggleFound() {
+  async function toggleImportant() {
     if (!selectedId) return;
     const item = getItem(selectedId);
     const key = progressKey(item);
-    const wasFound = found.has(key);
-    const button = elements.details.querySelector("#foundButton");
+    const wasImportant = important.has(key);
+    const button = elements.details.querySelector("#importantButton");
     button.disabled = true;
     try {
       await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}`, {
-        method: wasFound ? "DELETE" : "PUT",
+        method: wasImportant ? "DELETE" : "PUT",
         body: JSON.stringify({ mapId: MAP_ID })
       });
-      if (wasFound) found.delete(key); else found.add(key);
+      if (wasImportant) important.delete(key); else important.add(key);
       renderMarkers(); openDetails(selectedId);
-      showToast(wasFound ? "Found mark removed" : "Location marked as found");
+      showToast(wasImportant ? "Importance mark removed" : "Location marked as important");
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -590,32 +555,32 @@
     }
   }
 
-  async function toggleRelatedFound(locationId, button) {
+  async function toggleRelatedCollected(locationId, button) {
     const item = entryBySlug.get(String(locationId))?.item;
     if (!item) {
       showToast(`Location ${locationId} is not available in this map`);
       return;
     }
     const key = progressKey(item);
-    const wasFound = found.has(key);
+    const wasCollected = important.has(key);
     button.disabled = true;
     try {
       await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}`, {
-        method: wasFound ? "DELETE" : "PUT",
+        method: wasCollected ? "DELETE" : "PUT",
         body: JSON.stringify({ mapId: MAP_ID })
       });
-      if (wasFound) found.delete(key); else found.add(key);
-      button.classList.toggle("is-found", !wasFound);
-      button.setAttribute("aria-pressed", String(!wasFound));
-      button.setAttribute("aria-label", `${wasFound ? "Mark as collected:" : "Remove collected mark from"} ${item.name}`);
-      button.innerHTML = `<span class="location-found-icon" aria-hidden="true">${wasFound ? "○" : "✓"}</span><span>${wasFound ? "Missing" : "Collected"}</span>`;
+      if (wasCollected) important.delete(key); else important.add(key);
+      button.classList.toggle("is-collected", !wasCollected);
+      button.setAttribute("aria-pressed", String(!wasCollected));
+      button.setAttribute("aria-label", `${wasCollected ? "Mark as collected:" : "Remove collected mark from"} ${item.name}`);
+      button.innerHTML = `<span class="location-collected-icon" aria-hidden="true">${wasCollected ? "○" : "✓"}</span><span>${wasCollected ? "Missing" : "Collected"}</span>`;
       renderMarkers();
       const selectedItem = getItem(selectedId);
       if (selectedItem) {
         const selectedDescription = selectedItem.custom ? selectedItem.notes : locationDetails[String(selectedItem.slug)]?.description;
         renderRelatedSummary(selectedDescription || "");
       }
-      showToast(wasFound ? `${item.name}: collected mark removed` : `${item.name}: marked as collected`);
+      showToast(wasCollected ? `${item.name}: collected mark removed` : `${item.name}: marked as collected`);
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -810,13 +775,13 @@
     try {
       await apiFetch(`/api/v1/user/custom-markers/${encodeURIComponent(item.id)}?mapId=${MAP_ID}`, { method: "DELETE" });
       state.custom = state.custom.filter(entry => entry.id !== selectedId);
-      found.delete(progressKey(item));
+      important.delete(progressKey(item));
       closeDetails(); refreshEntries(); renderFilters(); renderMarkers(); showToast("Custom marker deleted");
     } catch (error) { showToast(error.message); }
   }
 
   function exportData() {
-    const payload = { version: 2, exportedAt: new Date().toISOString(), found: [...found], custom: state.custom };
+    const payload = { version: 3, exportedAt: new Date().toISOString(), important: [...important], custom: state.custom };
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url; link.download = `night-city-progress-${new Date().toISOString().slice(0,10)}.json`; link.click();
@@ -826,18 +791,19 @@
   async function importData(file) {
     try {
       const payload = JSON.parse(await file.text());
-      if (!Array.isArray(payload.found) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
+      const importantLocations = payload.important ?? payload.found;
+      if (!Array.isArray(importantLocations) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
       const result = await apiFetch("/api/v1/user/import", {
         method: "POST",
-        body: JSON.stringify({ mapId: MAP_ID, found: payload.found, custom: payload.custom })
+        body: JSON.stringify({ mapId: MAP_ID, important: importantLocations, custom: payload.custom })
       });
       const [mapState, customState] = await Promise.all([
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`)
       ]);
-      found = new Set(Object.keys(mapState.locations || {}));
+      important = new Set(Object.keys(mapState.important || {}));
       state.custom = customState.markers || [];
-      refreshEntries(); renderFilters(); renderMarkers(); closeDetails(); showToast(`${result.locations} found locations imported`);
+      refreshEntries(); renderFilters(); renderMarkers(); closeDetails(); showToast(`${result.important} importance marks imported`);
     } catch (error) { showToast(error.message); }
   }
 
@@ -874,11 +840,11 @@
     });
     $("#closeDetails").addEventListener("click", () => { focusRequest += 1; closeDetails(); });
     $("#detailDescription").addEventListener("click", event => {
-      const foundToggle = event.target.closest("[data-found-location-id]");
-      if (foundToggle) {
+      const collectedToggle = event.target.closest("[data-collected-location-id]");
+      if (collectedToggle) {
         event.preventDefault();
         event.stopPropagation();
-        toggleRelatedFound(foundToggle.dataset.foundLocationId, foundToggle);
+        toggleRelatedCollected(collectedToggle.dataset.collectedLocationId, collectedToggle);
         return;
       }
       const link = event.target.closest("[data-location-id]");
@@ -887,7 +853,7 @@
       event.stopPropagation();
       focusLocation(link.dataset.locationId);
     });
-    $("#foundButton").addEventListener("click", toggleFound);
+    $("#importantButton").addEventListener("click", toggleImportant);
     $("#addMarkerButton").addEventListener("click", beginAddMode);
     $("#editCustomButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
     $("#deleteCustomButton").addEventListener("click", deleteCustom);
@@ -895,11 +861,11 @@
     $("#dataButton").addEventListener("click", () => $("#dataDialog").showModal());
     $("#exportButton").addEventListener("click", exportData);
     $("#importInput").addEventListener("change", event => { if (event.target.files[0]) importData(event.target.files[0]); event.target.value = ""; });
-    $("#resetFoundButton").addEventListener("click", async () => {
-      if (!confirm("Reset every found location?")) return;
+    $("#resetImportantButton").addEventListener("click", async () => {
+      if (!confirm("Reset all importance marks?")) return;
       try {
         await apiFetch(`/api/v1/user/locations?mapId=${MAP_ID}`, { method: "DELETE" });
-        found.clear(); renderMarkers(); closeDetails(); showToast("Found progress reset");
+        important.clear(); renderMarkers(); closeDetails(); showToast("Importance marks reset");
       } catch (error) { showToast(error.message); }
     });
     document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
@@ -919,18 +885,19 @@
       data = mapFile;
       applyMarkerSpriteMetadata();
       locationDetails = detailsFile;
-      found = new Set(Object.keys(mapState.locations || {}));
+      important = new Set(Object.keys(mapState.important || {}));
       state.custom = customState.markers || [];
 
-      if (found.size === 0 && state.custom.length === 0 && (legacyState.found?.length || legacyState.custom?.length)) {
+      const legacyImportant = legacyState.important || legacyState.found || [];
+      if (important.size === 0 && state.custom.length === 0 && (legacyImportant.length || legacyState.custom?.length)) {
         const markerIds = new Map(data.markers.map(marker => [String(marker.id), String(marker.slug)]));
-        const migratedFound = (legacyState.found || []).map(value => markerIds.get(String(value)) || String(value));
+        const migratedImportant = legacyImportant.map(value => markerIds.get(String(value)) || String(value));
         await apiFetch("/api/v1/user/import", {
           method: "POST",
-          body: JSON.stringify({ mapId: MAP_ID, found: migratedFound, custom: legacyState.custom || [] })
+          body: JSON.stringify({ mapId: MAP_ID, important: migratedImportant, custom: legacyState.custom || [] })
         });
         const migratedCustom = await apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`);
-        found = new Set(migratedFound);
+        important = new Set(migratedImportant);
         state.custom = migratedCustom.markers || [];
         localStorage.removeItem(LEGACY_STORAGE_KEY);
         showToast("Browser progress migrated to SQLite");

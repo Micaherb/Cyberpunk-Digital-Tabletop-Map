@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>Cyberpunk 2077 — Night City Map</title>
   <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="assets/css/styles.css?v=20" />
+  <link rel="stylesheet" href="assets/css/styles.css?v=23" />
 </head>
 <body>
   <div id="app">
@@ -31,16 +31,12 @@
         <kbd>/</kbd>
       </label>
 
-      <section class="progress-panel">
-        <div><strong id="foundCount">0</strong><span id="totalCount"> / 0 found</span></div>
-        <div class="progress-track"><span id="progressBar"></span></div>
-        <div class="progress-filter" role="group" aria-label="Location completion filter">
-          <button type="button" class="active" data-progress-filter="all" aria-pressed="true">All</button>
-          <button type="button" data-progress-filter="found" aria-pressed="false">✓ Found</button>
-          <button type="button" data-progress-filter="missing" aria-pressed="false">○ Missing</button>
-          <button type="button" data-progress-filter="cleanup" aria-pressed="false">! Cleanup</button>
+      <section class="importance-panel">
+        <div class="importance-filter" role="group" aria-label="Importance display">
+          <button type="button" data-progress-filter="all" aria-pressed="false">All</button>
+          <button type="button" class="active" data-progress-filter="highlight-important" aria-pressed="true">Highlight Important</button>
+          <button type="button" data-progress-filter="important" aria-pressed="false">Only Important</button>
         </div>
-        <p id="cleanupHint" class="cleanup-hint" hidden></p>
       </section>
 
       <div class="sidebar-tools">
@@ -84,7 +80,7 @@
           <div><dt>Region ID</dt><dd id="detailRegion"></dd></div>
         </dl>
         <div class="detail-actions">
-          <button id="foundButton" class="primary-button">Mark as found</button>
+          <button id="importantButton" class="primary-button">Mark as important</button>
           <button id="editCustomButton" hidden>Edit</button>
           <button id="deleteCustomButton" class="danger-button" hidden>Delete</button>
         </div>
@@ -106,16 +102,16 @@
 
   <dialog id="dataDialog">
     <div class="dialog-header"><div><span class="game-label">LOCAL DATA</span><h2>Import / Export</h2></div><button type="button" class="icon-btn" data-close="dataDialog">×</button></div>
-    <p>Found progress and custom markers are stored in the local SQLite database.</p>
+    <p>Importance marks and custom markers are stored in the local SQLite database.</p>
     <div class="data-actions">
       <button id="exportButton" class="primary-button">Export JSON</button>
       <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json" /></label>
-      <button id="resetFoundButton" class="danger-button">Reset found progress</button>
+      <button id="resetImportantButton" class="danger-button">Reset importance marks</button>
     </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=27"></script>
+  <script src="assets/js/app.js?v=30"></script>
 </body>
 </html>
