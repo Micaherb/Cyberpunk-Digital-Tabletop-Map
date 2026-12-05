@@ -109,13 +109,21 @@
 
   function openAdminDialog() {
     $("#adminPassword").value = "";
+    $("#adminCurrentPassword").value = "";
+    $("#adminNewPassword").value = "";
     $("#adminError").textContent = "";
     $("#adminError").hidden = true;
     $("#adminPassword").closest("label").hidden = adminMode;
+    $("#adminPassword").required = !adminMode;
+    $("#adminCurrentPassword").closest("label").hidden = !adminMode;
+    $("#adminCurrentPassword").required = adminMode;
+    $("#adminNewPassword").closest("label").hidden = !adminMode;
+    $("#adminNewPassword").required = adminMode;
     $("#adminSubmitButton").hidden = adminMode;
+    $("#adminPasswordChangeButton").hidden = !adminMode;
     $("#disableAdminButton").hidden = !adminMode;
     $("#adminDialog").showModal();
-    if (!adminMode) setTimeout(() => $("#adminPassword").focus(), 0);
+    setTimeout(() => $(adminMode ? "#adminCurrentPassword" : "#adminPassword").focus(), 0);
   }
 
   function applyMarkerSpriteMetadata() {
@@ -1048,16 +1056,31 @@
     $("#adminButton").addEventListener("click", openAdminDialog);
     $("#adminForm").addEventListener("submit", async event => {
       event.preventDefault();
-      const submit = $("#adminSubmitButton");
+      const updatingPassword = adminMode;
+      const submit = $(updatingPassword ? "#adminPasswordChangeButton" : "#adminSubmitButton");
       submit.disabled = true;
       try {
-        await apiFetch("/api/v1/admin/login", {
-          method: "POST",
-          body: JSON.stringify({ password: $("#adminPassword").value })
-        });
-        setAdminMode(true);
-        $("#adminDialog").close();
-        showToast("Admin mode enabled");
+        if (updatingPassword) {
+          await apiFetch("/api/v1/admin/password", {
+            method: "POST",
+            body: JSON.stringify({
+              currentPassword: $("#adminCurrentPassword").value,
+              newPassword: $("#adminNewPassword").value
+            })
+          });
+          $("#adminCurrentPassword").value = "";
+          $("#adminNewPassword").value = "";
+          $("#adminDialog").close();
+          showToast("Admin password updated");
+        } else {
+          await apiFetch("/api/v1/admin/login", {
+            method: "POST",
+            body: JSON.stringify({ password: $("#adminPassword").value })
+          });
+          setAdminMode(true);
+          $("#adminDialog").close();
+          showToast("Admin mode enabled");
+        }
       } catch (error) {
         $("#adminError").textContent = error.message;
         $("#adminError").hidden = false;

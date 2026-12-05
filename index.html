@@ -112,10 +112,13 @@
     <form id="adminForm">
       <div class="dialog-header"><div><span class="game-label">LOCAL ADMIN</span><h2>Admin mode</h2></div><button type="button" class="icon-btn" data-close="adminDialog">×</button></div>
       <label>Admin password<input id="adminPassword" type="password" required autocomplete="current-password" /></label>
+      <label hidden>Current admin password<input id="adminCurrentPassword" type="password" autocomplete="current-password" /></label>
+      <label hidden>New admin password<input id="adminNewPassword" type="password" autocomplete="new-password" /></label>
       <p id="adminError" class="admin-error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button type="button" data-close="adminDialog">Cancel</button>
         <button id="disableAdminButton" type="button" class="danger-button" hidden>Disable admin mode</button>
+        <button id="adminPasswordChangeButton" class="primary-button" type="submit" hidden>Update admin password</button>
         <button id="adminSubmitButton" class="primary-button" type="submit">Enable admin mode</button>
       </div>
     </form>
@@ -133,6 +136,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=43"></script>
+  <script src="assets/js/app.js?v=44"></script>
 </body>
 </html>

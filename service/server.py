@@ -369,6 +369,25 @@ class ApiHandler(BaseHTTPRequestHandler):
                     return self.send_json(401, {"error": "invalid password"})
                 return self.send_json(200, {"admin": True})
 
+            if path == "/api/v1/admin/password":
+                current_password = payload.get("currentPassword")
+                new_password = payload.get("newPassword")
+                if not isinstance(current_password, str) or not isinstance(new_password, str) or not new_password:
+                    return self.send_json(400, {"error": "current password and a non-empty new password are required"})
+                with connect() as db:
+                    row = db.execute(
+                        "SELECT value FROM app_settings WHERE key = 'admin_password'"
+                    ).fetchone()
+                    if row is None:
+                        return self.send_json(500, {"error": "admin password is not configured"})
+                    if current_password != row["value"]:
+                        return self.send_json(401, {"error": "invalid current password"})
+                    db.execute(
+                        "UPDATE app_settings SET value = ? WHERE key = 'admin_password'",
+                        (new_password,),
+                    )
+                return self.send_json(200, {"updated": True})
+
             if path == "/api/v1/user/custom-markers":
                 marker = validate_marker(payload)
                 now = utc_now()

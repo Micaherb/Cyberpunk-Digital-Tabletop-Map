@@ -150,6 +150,49 @@ class MarkerOverrideApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(response["admin"])
 
+    def test_admin_password_can_be_updated_with_current_password(self):
+        status, response = self.request_json(
+            "POST",
+            "/api/v1/admin/password",
+            {"currentPassword": "1234", "newPassword": "new-secret"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["updated"])
+
+        with server.connect() as db:
+            row = db.execute(
+                "SELECT value FROM app_settings WHERE key = 'admin_password'"
+            ).fetchone()
+        self.assertEqual(row["value"], "new-secret")
+
+        status, _response = self.request_json("POST", "/api/v1/admin/login", {"password": "1234"})
+        self.assertEqual(status, 401)
+        status, response = self.request_json("POST", "/api/v1/admin/login", {"password": "new-secret"})
+        self.assertEqual(status, 200)
+        self.assertTrue(response["admin"])
+
+    def test_admin_password_update_rejects_wrong_or_empty_passwords(self):
+        status, response = self.request_json(
+            "POST",
+            "/api/v1/admin/password",
+            {"currentPassword": "wrong", "newPassword": "new-secret"},
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(response["error"], "invalid current password")
+
+        status, response = self.request_json(
+            "POST",
+            "/api/v1/admin/password",
+            {"currentPassword": "1234", "newPassword": ""},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("new password", response["error"])
+        with server.connect() as db:
+            row = db.execute(
+                "SELECT value FROM app_settings WHERE key = 'admin_password'"
+            ).fetchone()
+        self.assertEqual(row["value"], "1234")
+
     def test_marker_override_can_be_saved_imported_and_reset(self):
         override = {
             "mapId": 115,

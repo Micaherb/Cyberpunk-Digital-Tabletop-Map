@@ -71,7 +71,7 @@ docker compose up --build -d
 
 Open <http://localhost:8081>.
 
-The admin key button in the filters sidebar enables admin mode. The default password is `1234`; this simple prompt is intended only to prevent accidental changes, not as a security boundary. To update the password directly in SQLite:
+The admin key button in the filters sidebar enables admin mode. The default password is `1234`; this simple prompt is intended only to prevent accidental changes, not as a security boundary. While admin mode is enabled, open the admin dialog to change the password by entering the current password and a new one. You can also update it directly in SQLite:
 
 ```bash
 sqlite3 data/night-city.db "UPDATE app_settings SET value='your-new-password' WHERE key='admin_password';"
@@ -230,6 +230,7 @@ Admin password check:
 
 ```text
 POST   /api/v1/admin/login
+POST   /api/v1/admin/password
 ```
 
 The importance-marking routes follow the same basic shape used by the original map:
