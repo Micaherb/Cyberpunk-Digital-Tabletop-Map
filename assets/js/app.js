@@ -42,6 +42,7 @@
   let activeTypes = new Set();
   let important = new Set();
   let hidden = new Set();
+  let hiddenOverrides = new Map();
   let adminMode = false;
   let selectedId = null;
   let addMode = false;
@@ -58,6 +59,34 @@
   function savePreferences() {
     state.hiddenTypes = [...typeBySlug.keys()].filter(slug => !typeBySlug.get(slug).isParent && !activeTypes.has(slug));
     localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ hiddenTypes: state.hiddenTypes, progressFilter: state.progressFilter, layer: state.layer }));
+  }
+
+  function defaultHiddenMap(customMarkers = state.custom) {
+    const defaults = Object.fromEntries([...baseMarkers].map(([slug, marker]) => [slug, marker.defaultHidden === true]));
+    for (const marker of customMarkers) {
+      if (marker?.id) defaults[String(marker.id)] = false;
+    }
+    return defaults;
+  }
+
+  function applyMapState(mapState) {
+    important = new Set(Object.keys(mapState.important || {}));
+    const savedOverrides = mapState.hiddenOverrides;
+    if (savedOverrides && typeof savedOverrides === "object" && !Array.isArray(savedOverrides)) {
+      hiddenOverrides = new Map(Object.entries(savedOverrides).map(([slug, value]) => {
+        if (typeof value !== "boolean") throw new Error(`Invalid hidden override for marker ${slug}`);
+        return [slug, value];
+      }));
+    } else {
+      hiddenOverrides = new Map(Object.keys(mapState.hidden || {}).map(slug => [slug, true]));
+    }
+    hidden = new Set([...baseMarkers]
+      .filter(([, marker]) => marker.defaultHidden === true)
+      .map(([slug]) => slug));
+    for (const [slug, isHidden] of hiddenOverrides) {
+      if (isHidden) hidden.add(slug);
+      else hidden.delete(slug);
+    }
   }
 
   async function apiFetch(path, options = {}) {
@@ -103,8 +132,7 @@
     $("#markerSaveButton").hidden = false;
     $("#resetMarkerButton").hidden = !defaultSlug || !adminMode;
     $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(defaultSlug);
-    if (selectedId !== null) openDetails(selectedId);
-    renderMarkers();
+    refreshMap();
   }
 
   function openAdminDialog() {
@@ -212,6 +240,13 @@
     entries = [...data.markers, ...state.custom].map(createEntry);
     entryById = new Map(entries.map(entry => [String(entry.item.id), entry]));
     entryBySlug = new Map(entries.filter(entry => !entry.item.custom).map(entry => [String(entry.item.slug), entry]));
+  }
+
+  function refreshMap() {
+    refreshEntries();
+    renderFilters();
+    renderMarkers();
+    if (selectedId !== null) openDetails(selectedId);
   }
 
   function markdownLinks(value = "") {
@@ -384,18 +419,14 @@
     const orphanTypes = data.types.filter(type => !type.isParent && !type.parent);
     const groups = parentTypes.map(parent => ({ parent, children: parent.childTypes.map(slug => typeBySlug.get(slug)).filter(Boolean) }));
     if (orphanTypes.length) groups.push({ parent: { slug: "other-local", name: "Other", isParent: true }, children: orphanTypes });
-    const customCounts = new Map();
-    for (const item of state.custom) {
-      customCounts.set(item.type, (customCounts.get(item.type) || 0) + 1);
-    }
-    const categoryAdjustments = new Map();
+    const markerCounts = new Map();
+    const addMarkerCount = type => markerCounts.set(type, (markerCounts.get(type) || 0) + 1);
     for (const item of data.markers) {
-      const base = baseMarkers.get(String(item.slug));
-      if (!base || base.type === item.type) continue;
-      categoryAdjustments.set(base.type, (categoryAdjustments.get(base.type) || 0) - 1);
-      categoryAdjustments.set(item.type, (categoryAdjustments.get(item.type) || 0) + 1);
+      if (!adminMode && hidden.has(String(item.slug))) continue;
+      addMarkerCount(item.type);
     }
-    const countForType = type => type.count + (customCounts.get(type.slug) || 0) + (categoryAdjustments.get(type.slug) || 0);
+    for (const item of state.custom) addMarkerCount(item.type);
+    const countForType = type => markerCounts.get(type.slug) || 0;
 
     elements.filters.innerHTML = groups.map((group, groupIndex) => {
       const total = group.children.reduce((sum, type) => sum + countForType(type), 0);
@@ -641,10 +672,15 @@
     const button = elements.details.querySelector("#importantButton");
     button.disabled = true;
     try {
-      await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}`, {
+      const saved = await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}`, {
         method: wasImportant ? "DELETE" : "PUT",
-        body: JSON.stringify({ mapId: MAP_ID })
+        body: JSON.stringify({ mapId: MAP_ID, defaultHidden: item.defaultHidden === true })
       });
+      if (typeof saved.hiddenOverride === "boolean") {
+        hiddenOverrides.set(key, saved.hiddenOverride);
+        if (saved.hiddenOverride) hidden.add(key);
+        else hidden.delete(key);
+      }
       if (wasImportant) important.delete(key); else important.add(key);
       renderMarkers(); openDetails(selectedId);
       showToast(wasImportant ? "Importance mark removed" : "Location marked as important");
@@ -666,14 +702,16 @@
     button.disabled = true;
     try {
       await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}/hidden`, {
-        method: wasHidden ? "DELETE" : "PUT",
-        body: JSON.stringify({ mapId: MAP_ID })
+        method: "PUT",
+        body: JSON.stringify({ mapId: MAP_ID, hidden: !wasHidden })
       });
       if (wasHidden) {
         hidden.delete(key);
+        hiddenOverrides.set(key, false);
         if (state.progressFilter === "hidden") state.progressFilter = "all";
       } else {
         hidden.add(key);
+        hiddenOverrides.set(key, true);
       }
       savePreferences();
       renderMarkers();
@@ -980,10 +1018,11 @@
 
   function exportData() {
     const payload = {
-      version: 5,
+      version: 6,
       exportedAt: new Date().toISOString(),
       important: [...important],
       hidden: [...hidden],
+      hiddenOverrides: Object.fromEntries(hiddenOverrides),
       custom: state.custom,
       markerOverrides: [...markerOverrides.values()]
     };
@@ -999,6 +1038,12 @@
       const importantLocations = payload.important ?? payload.found;
       if (!Array.isArray(importantLocations) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
       if (payload.hidden !== undefined && !Array.isArray(payload.hidden)) throw new Error("Invalid hidden markers in backup");
+      if (payload.hiddenOverrides !== undefined && (
+        !payload.hiddenOverrides
+        || typeof payload.hiddenOverrides !== "object"
+        || Array.isArray(payload.hiddenOverrides)
+        || Object.values(payload.hiddenOverrides).some(value => typeof value !== "boolean")
+      )) throw new Error("Invalid hidden marker overrides in backup");
       if (payload.markerOverrides !== undefined && !Array.isArray(payload.markerOverrides)) throw new Error("Invalid marker overrides in backup");
       const result = await apiFetch("/api/v1/user/import", {
         method: "POST",
@@ -1006,6 +1051,8 @@
           mapId: MAP_ID,
           important: importantLocations,
           ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
+          ...(payload.hiddenOverrides !== undefined ? { hiddenOverrides: payload.hiddenOverrides } : {}),
+          defaultHidden: defaultHiddenMap(payload.custom),
           custom: payload.custom,
           ...(payload.markerOverrides !== undefined ? { markerOverrides: payload.markerOverrides } : {})
         })
@@ -1015,8 +1062,7 @@
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
         apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
       ]);
-      important = new Set(Object.keys(mapState.important || {}));
-      hidden = new Set(Object.keys(mapState.hidden || {}));
+      applyMapState(mapState);
       state.custom = normalizeCustomMarkers(customState.markers || []);
       markerOverrides = new Map((overrideState.overrides || []).map(override => [String(override.locationId), override]));
       applyMarkerOverrides();
@@ -1137,7 +1183,7 @@
   async function initialize() {
     try {
       const [mapFile, detailsFile, mapState, customState, overrideState] = await Promise.all([
-        fetch("assets/data/map-data.json?v=11").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
+        fetch("assets/data/map-data.json?v=12").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
         fetch("assets/data/location-details.json?v=4").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
@@ -1148,8 +1194,7 @@
       locationDetails = detailsFile;
       baseMarkers = new Map(data.markers.map(marker => [String(marker.slug), marker]));
       baseLocationDetails = detailsFile;
-      important = new Set(Object.keys(mapState.important || {}));
-      hidden = new Set(Object.keys(mapState.hidden || {}));
+      applyMapState(mapState);
       state.custom = customState.markers || [];
 
       const legacyImportant = legacyState.important || legacyState.found || [];
@@ -1158,10 +1203,18 @@
         const migratedImportant = legacyImportant.map(value => markerIds.get(String(value)) || String(value));
         await apiFetch("/api/v1/user/import", {
           method: "POST",
-          body: JSON.stringify({ mapId: MAP_ID, important: migratedImportant, custom: legacyState.custom || [] })
+          body: JSON.stringify({
+            mapId: MAP_ID,
+            important: migratedImportant,
+            defaultHidden: defaultHiddenMap(legacyState.custom || []),
+            custom: legacyState.custom || []
+          })
         });
-        const migratedCustom = await apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`);
-        important = new Set(migratedImportant);
+        const [migratedMapState, migratedCustom] = await Promise.all([
+          apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
+          apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`)
+        ]);
+        applyMapState(migratedMapState);
         state.custom = migratedCustom.markers || [];
         localStorage.removeItem(LEGACY_STORAGE_KEY);
         showToast("Browser progress migrated to SQLite");

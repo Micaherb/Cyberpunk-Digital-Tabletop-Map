@@ -41,9 +41,10 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Vehicle Contract and Side Job markers are included under Gig; empty Main Job Objective and Point of Interest categories remain available
 - Rich descriptions for Jobs & Activities and Fixers, with clickable links between related locations
 - Inline collected/missing status and one-click progress controls for related loot
-- Search, category, and marker filters with All, Highlight Important, Only Important, and admin-only Show Hidden views
+- Search, category, and marker filters with All, Highlight Important, Only Important, and admin-only Show Hidden views; category counts exclude hidden pins outside admin mode
+- Sidebar category filter selections are stored per browser; marker hide/unhide overrides are shared through SQLite
 - Unlimited important-location tracking with `!` badges on important pins
-- Admin-only hiding and restoring of default markers without deleting their map data
+- Jobs & Activities and Fixer pins are hidden by default; admin hide/unhide overrides are saved per pin in SQLite and take precedence over JSON defaults
 - Edit notes on default markers; editing their names/categories and resetting edits require admin mode, while source coordinates and regions stay fixed
 - Add, edit, and delete custom markers that use their selected category's icon and filters
 - Import and export important and hidden markers, custom markers, and default marker overrides as JSON
@@ -192,7 +193,7 @@ and location data from:
 https://mapgenie.io/api/v1/maps/115/data
 ```
 
-It deterministically regenerates `assets/data/map-data.json`, `assets/data/location-details.json`, and the local marker sprite in `assets/images/markers@2x.png`. This includes map settings, region geometry and styling, categories, sprite positions and dimensions, markers, descriptions, related-location links, tags, and media metadata. Premium categories are excluded, invalid or inconsistent responses fail before replacing existing data, and unchanged output is not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
+It deterministically regenerates `assets/data/map-data.json`, `assets/data/location-details.json`, and the local marker sprite in `assets/images/markers@2x.png`. This includes map settings, region geometry and styling, categories, sprite positions and dimensions, markers and their default visibility, descriptions, related-location links, tags, and media metadata. Jobs & Activities and Fixer markers are hidden by default; per-pin SQLite visibility rows override those JSON defaults. Premium categories are excluded, invalid or inconsistent responses fail before replacing existing data, and unchanged output is not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
 
 The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I) and the Landmark-category Red Dirt Bar marker are excluded. Aldecaldo Camp Apartment (II) is renamed Aldecaldo Camp, with the Nomad Camp Gun Vendor and Hutch Spindler offset to opposite sides by `0.00054` longitude and `0.00018` latitude. The Food Vendor in region `4807` at `(0.6802951, -0.7480472)` is renamed Red Dirt Bar. Default descriptions are omitted from Locations and Services except for Fixers; media and tags are preserved. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
 
@@ -203,7 +204,7 @@ The updater preserves local category overrides. MapGenie category `1724` is disp
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores importance marks, hidden marker flags, custom markers, and default marker overrides |
+| SQLite | Stores importance marks, per-pin visibility overrides, custom markers, and default marker overrides |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.
@@ -243,6 +244,8 @@ DELETE /api/v1/user/locations?mapId=115
 PUT    /api/v1/user/locations/:locationId/hidden
 DELETE /api/v1/user/locations/:locationId/hidden
 ```
+
+The bundled marker JSON provides `defaultHidden` values. Importance-mark requests include that default when first creating a database row, so marking a default-hidden pin important does not accidentally reveal it. The map-data response includes a `hiddenOverrides` object for database rows; a stored `false` is an explicit unhide and overrides a JSON `true`. Category filter checkboxes remain browser-local.
 
 Custom marker and backup routes:
 

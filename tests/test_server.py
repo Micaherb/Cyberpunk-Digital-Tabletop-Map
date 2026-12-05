@@ -215,13 +215,19 @@ class MarkerOverrideApiTests(unittest.TestCase):
         status, imported = self.request_json("POST", "/api/v1/user/import", {
             "mapId": 115,
             "important": [],
+            "defaultHidden": {},
             "custom": [],
             "markerOverrides": [saved],
         })
         self.assertEqual(status, 200)
         self.assertEqual(imported["markerOverrides"], 1)
 
-        self.request_json("POST", "/api/v1/user/import", {"mapId": 115, "important": [], "custom": []})
+        self.request_json("POST", "/api/v1/user/import", {
+            "mapId": 115,
+            "important": [],
+            "defaultHidden": {},
+            "custom": [],
+        })
         _status, listed = self.request_json("GET", "/api/v1/user/marker-overrides?mapId=115")
         self.assertEqual(len(listed["overrides"]), 1)
         self.assertEqual(listed["overrides"][0]["name"], override["name"])
@@ -234,7 +240,11 @@ class MarkerOverrideApiTests(unittest.TestCase):
 
     def test_important_and_hidden_flags_preserve_each_other(self):
         location_id = "default-marker"
-        self.request_json("PUT", f"/api/v1/user/locations/{location_id}", {"mapId": 115})
+        self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}",
+            {"mapId": 115, "defaultHidden": False},
+        )
         self.request_json("PUT", f"/api/v1/user/locations/{location_id}/hidden", {"mapId": 115})
 
         _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
@@ -255,12 +265,16 @@ class MarkerOverrideApiTests(unittest.TestCase):
         self.request_json("DELETE", f"/api/v1/user/locations/{location_id}/hidden")
         with server.connect() as db:
             row = db.execute(
-                "SELECT 1 FROM marked_locations WHERE map_id = 115 AND location_id = ?",
+                "SELECT important, hidden FROM marked_locations WHERE map_id = 115 AND location_id = ?",
                 (location_id,),
             ).fetchone()
-        self.assertIsNone(row)
+        self.assertEqual(tuple(row), (0, 0))
 
-        self.request_json("PUT", f"/api/v1/user/locations/{location_id}", {"mapId": 115})
+        self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}",
+            {"mapId": 115, "defaultHidden": False},
+        )
         self.request_json("PUT", f"/api/v1/user/locations/{location_id}/hidden", {"mapId": 115})
         self.request_json("DELETE", f"/api/v1/user/locations/{location_id}/hidden")
         _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
@@ -276,25 +290,81 @@ class MarkerOverrideApiTests(unittest.TestCase):
         self.request_json("DELETE", f"/api/v1/user/locations/{location_id}/hidden")
         with server.connect() as db:
             row = db.execute(
-                "SELECT 1 FROM marked_locations WHERE map_id = 115 AND location_id = ?",
+                "SELECT important, hidden FROM marked_locations WHERE map_id = 115 AND location_id = ?",
                 (location_id,),
             ).fetchone()
-        self.assertIsNone(row)
+        self.assertEqual(tuple(row), (0, 0))
+
+    def test_importance_row_copies_default_hidden_and_db_override_wins(self):
+        location_id = "job-marker"
+        status, _response = self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}",
+            {"mapId": 115},
+        )
+        self.assertEqual(status, 400)
+
+        status, saved = self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}",
+            {"mapId": 115, "defaultHidden": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(saved["hiddenOverride"])
+
+        _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertIn(location_id, state["hidden"])
+        self.assertTrue(state["hiddenOverrides"][location_id])
+
+        self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}/hidden",
+            {"mapId": 115, "hidden": False},
+        )
+        _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertNotIn(location_id, state["hidden"])
+        self.assertFalse(state["hiddenOverrides"][location_id])
+
+        with server.connect() as db:
+            row = db.execute(
+                "SELECT important, hidden FROM marked_locations WHERE map_id = 115 AND location_id = ?",
+                (location_id,),
+            ).fetchone()
+        self.assertEqual(tuple(row), (1, 0))
+
+    def test_import_restores_explicit_false_hidden_overrides(self):
+        status, _response = self.request_json("POST", "/api/v1/user/import", {
+            "mapId": 115,
+            "important": [],
+            "hidden": [],
+            "hiddenOverrides": {"job-marker": False, "hidden-marker": True},
+            "defaultHidden": {"job-marker": True},
+            "custom": [],
+        })
+        self.assertEqual(status, 200)
+        _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertNotIn("job-marker", state["hidden"])
+        self.assertIn("hidden-marker", state["hidden"])
+        self.assertFalse(state["hiddenOverrides"]["job-marker"])
+        self.assertTrue(state["hiddenOverrides"]["hidden-marker"])
 
     def test_import_restores_hidden_flags_and_preserves_them_for_legacy_backups(self):
         self.request_json("POST", "/api/v1/user/import", {
             "mapId": 115,
             "important": ["important-marker"],
             "hidden": ["hidden-marker"],
+            "defaultHidden": {"important-marker": False, "hidden-marker": False},
             "custom": [],
         })
         _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
         self.assertIn("important-marker", state["important"])
         self.assertIn("hidden-marker", state["hidden"])
+        self.assertNotIn("important-marker", state["hidden"])
 
         self.request_json("POST", "/api/v1/user/import", {
             "mapId": 115,
             "important": ["new-important-marker"],
+            "defaultHidden": {"new-important-marker": False},
             "custom": [],
         })
         _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
@@ -306,11 +376,22 @@ class MarkerOverrideApiTests(unittest.TestCase):
             "mapId": 115,
             "important": [],
             "hidden": [],
+            "defaultHidden": {
+                "important-marker": False,
+                "new-important-marker": False,
+                "hidden-marker": False,
+            },
             "custom": [],
         })
         _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
         self.assertEqual(state["important"], {})
         self.assertEqual(state["hidden"], {})
+        with server.connect() as db:
+            row = db.execute(
+                "SELECT important, hidden FROM marked_locations WHERE map_id = 115 AND location_id = ?",
+                ("hidden-marker",),
+            ).fetchone()
+        self.assertEqual(tuple(row), (0, 0))
 
 
 if __name__ == "__main__":

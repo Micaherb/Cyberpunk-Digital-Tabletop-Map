@@ -29,6 +29,8 @@ HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 EXCLUDED_GROUP_TITLES = {"Collectibles", "Shards", "Other"}
 DEFAULT_DESCRIPTION_REMOVAL_GROUPS = {"Locations", "Services"}
 DEFAULT_DESCRIPTION_REMOVAL_EXEMPT_CATEGORY_SLUGS = {"1740"}
+DEFAULT_HIDDEN_GROUP_TITLES = {"Jobs & Activities"}
+DEFAULT_HIDDEN_CATEGORY_TITLES_BY_GROUP = {"Services": {"Fixer"}}
 EXCLUDED_MARKER_CATEGORY_SLUGS = {"2092", "2091", "1734", "1729"}
 HIDDEN_CATEGORY_SLUGS = {"2092", "2091", "2081", "1737", "1741", "27968", "1736", "1729"}
 LOCAL_CATEGORY_REASSIGNMENTS = {
@@ -439,6 +441,9 @@ def build_output(
 
     location_counts = Counter(str(location.get("category_id")) for location in locations)
     category_by_id: dict[str, dict] = {}
+    default_hidden_type_slugs = set()
+    found_default_hidden_groups = set()
+    found_default_hidden_categories = set()
     types = []
     for group in groups:
         categories = [
@@ -448,6 +453,9 @@ def build_output(
             and str(category["id"]) not in HIDDEN_CATEGORY_SLUGS
         ]
         child_slugs = [str(category["id"]) for category in categories]
+        if group["title"] in DEFAULT_HIDDEN_GROUP_TITLES:
+            found_default_hidden_groups.add(group["title"])
+            default_hidden_type_slugs.update(child_slugs)
         types.append(
             {
                 "slug": str(group["id"]),
@@ -461,6 +469,9 @@ def build_output(
         )
         for category in categories:
             slug = str(category["id"])
+            if category["title"] in DEFAULT_HIDDEN_CATEGORY_TITLES_BY_GROUP.get(group["title"], set()):
+                default_hidden_type_slugs.add(slug)
+                found_default_hidden_categories.add((group["title"], category["title"]))
             category_by_id[slug] = category
             name = LOCAL_CATEGORY_RENAMES.get(slug, category["title"])
             icon = scaled_icon(sprite_positions.get(slug))
@@ -479,6 +490,19 @@ def build_output(
                     "icon": icon,
                 }
             )
+
+    missing_default_hidden_groups = DEFAULT_HIDDEN_GROUP_TITLES - found_default_hidden_groups
+    missing_default_hidden_categories = {
+        (group_title, category_title)
+        for group_title, category_titles in DEFAULT_HIDDEN_CATEGORY_TITLES_BY_GROUP.items()
+        for category_title in category_titles
+        if (group_title, category_title) not in found_default_hidden_categories
+    }
+    if missing_default_hidden_groups or missing_default_hidden_categories:
+        missing = sorted(
+            [*missing_default_hidden_groups, *(f"{group}: {category}" for group, category in missing_default_hidden_categories)]
+        )
+        raise ValueError(f"Default-hidden categories were not found: {', '.join(missing)}")
 
     unknown_categories = sorted(
         category_id for category_id in location_counts if category_id not in category_by_id
@@ -540,6 +564,7 @@ def build_output(
             "slug": slug,
             "name": marker_name,
             "type": type_slug,
+            "defaultHidden": type_slug in default_hidden_type_slugs,
             "iconSlug": category.get("icon"),
             "lat": marker_lat,
             "lng": marker_lng,
