@@ -41,9 +41,9 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Vehicle Contract and Side Job markers are included under Gig; empty Main Job Objective and Point of Interest categories remain available
 - Rich location descriptions and clickable links between related locations
 - Inline collected/missing status and one-click progress controls for related loot
-- Search, category, and importance filters with All, Highlight Important, and Only Important views
-- Unlimited important-location tracking
-- Add, edit, and delete personal map markers
+- Search, category, and marker filters with All, Highlight Important, Only Important, and Only Custom views
+- Unlimited important-location tracking with `!` badges on important pins
+- Add, edit, and delete custom markers that use their selected category's icon and filters
 - Import and export progress as JSON
 - Persistent SQLite storage instead of browser sessions
 - Single-user, authentication-free setup for personal use

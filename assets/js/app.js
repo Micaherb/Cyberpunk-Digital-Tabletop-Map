@@ -9,7 +9,7 @@
   const preferences = loadJson(PREFERENCES_KEY, { hiddenTypes: [], layer: "map" });
   const legacyProgressFilter = preferences.progressFilter === "found" ? "important" : null;
   const progressFilter = legacyProgressFilter || preferences.progressFilter;
-  const savedProgressFilter = ["all", "highlight-important", "important"].includes(progressFilter)
+  const savedProgressFilter = ["all", "highlight-important", "important", "custom"].includes(progressFilter)
     ? progressFilter
     : "highlight-important";
   const legacyLayer = Number(preferences.layer) === 1 ? "satellite" : "map";
@@ -52,7 +52,6 @@
 
   function savePreferences() {
     state.hiddenTypes = [...typeBySlug.keys()].filter(slug => !typeBySlug.get(slug).isParent && !activeTypes.has(slug));
-    if (!activeTypes.has("custom")) state.hiddenTypes.push("custom");
     localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ hiddenTypes: state.hiddenTypes, progressFilter: state.progressFilter, layer: state.layer }));
   }
 
@@ -88,8 +87,8 @@
     rootStyle.setProperty("--sidebar-marker-sprite-height", `${height * sidebarScale}px`);
   }
 
-  function pinHtml(type, isDimmed = false) {
-    const classes = isDimmed ? "not-important" : "";
+  function pinHtml(type, isDimmed = false, isImportant = false) {
+    const classes = [isDimmed && "not-important", isImportant && "is-important"].filter(Boolean).join(" ");
     if (!type?.icon) return `<div class="custom-pin ${classes}">+</div>`;
     return `<div class="map-pin ${classes}" style="background-position:-${type.icon.offsetX}px -${type.icon.offsetY}px"></div>`;
   }
@@ -99,12 +98,12 @@
     const key = progressKey(item);
     const isImportant = important.has(key);
     const isDimmed = state.progressFilter === "highlight-important" && !isImportant;
-    if (item.custom || !type?.icon) {
-      return L.divIcon({ className: "", html: pinHtml(null, isDimmed), iconSize: [30, 39], iconAnchor: [15, 39] });
+    if (!type?.icon) {
+      return L.divIcon({ className: "", html: pinHtml(null, isDimmed, isImportant), iconSize: [30, 39], iconAnchor: [15, 39] });
     }
     return L.divIcon({
       className: "",
-      html: pinHtml(type, isDimmed),
+      html: pinHtml(type, isDimmed, isImportant),
       iconSize: [type.icon.width, type.icon.height],
       iconAnchor: [type.icon.anchorX ?? type.icon.width / 2, type.icon.anchorY ?? type.icon.height]
     });
@@ -126,11 +125,21 @@
     return { item, marker };
   }
 
+  function normalizeCustomMarkers(markers) {
+    const defaultType = data.types.find(type => !type.isParent);
+    if (!defaultType) throw new Error("Map data has no marker categories");
+    const categorySlugs = new Set(data.types.filter(type => !type.isParent).map(type => type.slug));
+    return markers.map(item => ({
+      ...item,
+      type: categorySlugs.has(item.type) ? item.type : defaultType.slug,
+      custom: true
+    }));
+  }
+
   function refreshEntries() {
     if (displayLayer) displayLayer.clearLayers();
     displayedEntries = new Map();
-    const customItems = state.custom.map(item => ({ ...item, custom: true, type: item.type || "custom" }));
-    entries = [...data.markers, ...customItems].map(createEntry);
+    entries = [...data.markers, ...state.custom].map(createEntry);
     entryById = new Map(entries.map(entry => [String(entry.item.id), entry]));
     entryBySlug = new Map(entries.filter(entry => !entry.item.custom).map(entry => [String(entry.item.slug), entry]));
   }
@@ -197,10 +206,10 @@
   }
 
   function isVisible(item, query) {
-    if (!item.custom && !activeTypes.has(item.type)) return false;
-    if (item.custom && !activeTypes.has("custom")) return false;
+    if (!activeTypes.has(item.type)) return false;
     const isImportant = important.has(progressKey(item));
     if (state.progressFilter === "important" && !isImportant) return false;
+    if (state.progressFilter === "custom" && !item.custom) return false;
     if (!query) return true;
     const typeName = typeBySlug.get(item.type)?.name || "Custom";
     return `${item.name} ${typeName} ${item.notes || ""}`.toLocaleLowerCase("en").includes(query);
@@ -302,18 +311,21 @@
   function renderFilters() {
     const parentTypes = data.types.filter(type => type.isParent);
     const orphanTypes = data.types.filter(type => !type.isParent && !type.parent);
-    typeBySlug.set("custom", { slug: "custom", name: "Custom markers", icon: null, count: state.custom.length, isParent: false });
     const groups = parentTypes.map(parent => ({ parent, children: parent.childTypes.map(slug => typeBySlug.get(slug)).filter(Boolean) }));
     if (orphanTypes.length) groups.push({ parent: { slug: "other-local", name: "Other", isParent: true }, children: orphanTypes });
-    groups.push({ parent: { slug: "custom-group", name: "My markers", isParent: true }, children: [typeBySlug.get("custom")] });
+    const customCounts = new Map();
+    for (const item of state.custom) {
+      customCounts.set(item.type, (customCounts.get(item.type) || 0) + 1);
+    }
+    const countForType = type => type.count + (customCounts.get(type.slug) || 0);
 
     elements.filters.innerHTML = groups.map((group, groupIndex) => {
-      const total = group.children.reduce((sum, type) => sum + (type.slug === "custom" ? state.custom.length : type.count), 0);
+      const total = group.children.reduce((sum, type) => sum + countForType(type), 0);
       return `<section class="filter-group ${groupIndex > 2 ? "collapsed" : ""}" data-group="${group.parent.slug}">
         <button class="group-button" type="button"><span class="group-chevron">▾</span><span>${escapeHtml(group.parent.name)}</span><span class="group-count">${total.toLocaleString("en-US")}</span></button>
         <div class="group-children">${group.children.map(type => `<label class="filter-row">
           <input type="checkbox" value="${type.slug}" ${activeTypes.has(type.slug) ? "checked" : ""} />
-          ${sidebarIcon(type)}<span class="filter-name">${escapeHtml(type.name)}</span><span class="filter-count">${(type.slug === "custom" ? state.custom.length : type.count).toLocaleString("en-US")}</span>
+          ${sidebarIcon(type)}<span class="filter-name">${escapeHtml(type.name)}</span><span class="filter-count">${countForType(type).toLocaleString("en-US")}</span>
         </label>`).join("")}</div>
       </section>`;
     }).join("");
@@ -456,7 +468,8 @@
       filtersChanged = true;
     }
     const entryIsImportant = important.has(progressKey(entry.item));
-    const hiddenByProgress = state.progressFilter === "important" && !entryIsImportant;
+    const hiddenByProgress = (state.progressFilter === "important" && !entryIsImportant)
+      || (state.progressFilter === "custom" && !entry.item.custom);
     if (hiddenByProgress) {
       state.progressFilter = "all";
       filtersChanged = true;
@@ -498,7 +511,7 @@
     const item = getItem(id);
     if (!item) return;
     selectedId = id;
-    const type = typeBySlug.get(item.type) || typeBySlug.get("custom");
+    const type = typeBySlug.get(item.type);
     const detailElement = selector => elements.details.querySelector(selector);
     detailElement("#detailIcon").innerHTML = sidebarIcon(type);
     detailElement("#detailCategory").textContent = type.name;
@@ -518,7 +531,7 @@
     detailElement("#deleteCustomButton").hidden = !item.custom;
     elements.details.hidden = false;
     elements.details.scrollTop = 0;
-    const markerHeight = item.custom ? 39 : type?.icon?.height || 44;
+    const markerHeight = type?.icon?.height || 44;
     detailPopup.options.autoPan = autoPan;
     detailPopup.options.offset = L.point(0, -(markerHeight + 3));
     detailPopup
@@ -716,7 +729,8 @@
     $("#markerDialogTitle").textContent = item ? "Edit marker" : "Add marker";
     $("#customId").value = item?.id || "";
     $("#customName").value = item?.name || "";
-    $("#customType").value = item?.type || "custom";
+    const defaultType = data.types.find(type => !type.isParent)?.slug;
+    $("#customType").value = item?.type && typeBySlug.has(item.type) ? item.type : defaultType;
     $("#customLat").value = (item?.lat ?? latlng?.lat ?? data.map.initialLat).toFixed(7);
     $("#customLng").value = (item?.lng ?? latlng?.lng ?? data.map.initialLng).toFixed(7);
     $("#customNotes").value = item?.notes || "";
@@ -741,7 +755,7 @@
         body: JSON.stringify(item)
       });
       state.custom = id ? state.custom.map(entry => entry.id === id ? saved : entry) : [...state.custom, saved];
-      activeTypes.add("custom");
+      activeTypes.add(saved.type);
       savePreferences(); $("#markerDialog").close(); refreshEntries(); renderFilters(); renderMarkers(); openDetails(saved.id);
       showToast(id ? "Custom marker updated" : "Custom marker added");
     } catch (error) {
@@ -802,7 +816,7 @@
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`)
       ]);
       important = new Set(Object.keys(mapState.important || {}));
-      state.custom = customState.markers || [];
+      state.custom = normalizeCustomMarkers(customState.markers || []);
       refreshEntries(); renderFilters(); renderMarkers(); closeDetails(); showToast(`${result.important} importance marks imported`);
     } catch (error) { showToast(error.message); }
   }
@@ -903,9 +917,9 @@
         showToast("Browser progress migrated to SQLite");
       }
       typeBySlug = new Map(data.types.map(type => [type.slug, type]));
+      state.custom = normalizeCustomMarkers(state.custom);
       const leafTypes = data.types.filter(type => !type.isParent);
       activeTypes = new Set(leafTypes.filter(type => !state.hiddenTypes.includes(type.slug)).map(type => type.slug));
-      if (!state.hiddenTypes.includes("custom")) activeTypes.add("custom");
 
       map = L.map("map", {
         minZoom: data.map.minZoom,
@@ -946,7 +960,7 @@
       setLayer(state.layer);
       refreshEntries();
 
-      $("#customType").innerHTML = `<option value="custom">Custom marker</option>${leafTypes.map(type => `<option value="${type.slug}">${escapeHtml(type.name)}</option>`).join("")}`;
+      $("#customType").innerHTML = leafTypes.map(type => `<option value="${type.slug}">${escapeHtml(type.name)}</option>`).join("");
       renderFilters(); renderRegions(); renderMarkers(); bindEvents();
     } catch (error) {
       elements.filters.innerHTML = `<div class="loading">Map data could not be loaded: ${escapeHtml(error.message)}</div>`;
