@@ -61,6 +61,7 @@ kbd { padding: 2px 6px; border: 1px solid #454a54; border-radius: 3px; font-size
 .admin-error { margin: 0; color: #ff9daa; font-size: .78rem; }
 .admin-error { margin: 0; color: #ff9daa; font-size: .78rem; }
 .sidebar-footer { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); background: #15171c; }
+.sidebar-footer:has(#dataButton[hidden]) { grid-template-columns: 1fr; }
 .sidebar-footer button, .data-actions button, .file-button, .dialog-actions button, .detail-actions button { min-height: 38px; padding: 0 12px; border: 1px solid #414650; border-radius: 3px; background: #242831; font-size: .75rem; font-weight: 700; }
 .sidebar-footer button:first-child { color: #111; border-color: var(--yellow); background: var(--yellow); }
 

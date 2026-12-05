@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>Cyberpunk 2077 — Night City Map</title>
   <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="assets/css/styles.css?v=29" />
+  <link rel="stylesheet" href="assets/css/styles.css?v=30" />
 </head>
 <body>
   <div id="app">
@@ -56,7 +56,7 @@
 
       <footer class="sidebar-footer">
         <button id="addMarkerButton">＋ Add custom marker</button>
-        <button id="dataButton">Import / Export</button>
+        <button id="dataButton" hidden>Import / Export</button>
       </footer>
     </aside>
 
@@ -132,12 +132,12 @@
     <div class="data-actions">
       <button id="exportButton" class="primary-button">Export JSON</button>
       <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json" /></label>
-      <button id="resetImportantButton" class="danger-button">Reset importance marks</button>
+      <button id="resetDefaultsButton" class="danger-button">Reset to Defaults</button>
     </div>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=50"></script>
+  <script src="assets/js/app.js?v=52"></script>
 </body>
 </html>

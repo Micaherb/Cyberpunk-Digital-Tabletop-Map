@@ -59,7 +59,6 @@ LOCAL_EXCLUDED_MARKERS = {
     "926229": ("1724", "Japantown Apartment"),
     "605021": ("1732", "Apartment"),
     "931790": ("1724", "Nomad Camp"),
-    "926604": ("1724", "Mobile Camp"),
     "926521": ("1724", "Trailer Park"),
     "926228": ("1724", "Corpo Plaza Apartment"),
     "926167": ("1724", "Glen Apartment"),
@@ -86,6 +85,7 @@ LOCAL_MARKER_CATEGORY_REASSIGNMENTS: dict[str, tuple[str, str]] = {
     "927483": ("1724", "1747"),
     "927126": ("1724", "1747"),
     "927294": ("1724", "1728"),
+    "926604": ("1724", "1732"),
 }
 LOCAL_MARKER_RENAMES = {
     "933104": ("Judy's Apartment", "Kabuki Apartment"),
@@ -95,15 +95,9 @@ LOCAL_MARKER_RENAMES = {
 LOCAL_MARKER_RENAME_EXPECTATIONS = {
     "927313": (4807, 0.6802951, -0.7480472),
 }
-LOCAL_MARKER_COORDINATE_ANCHOR_SLUG = "933103"
 LOCAL_MARKER_COORDINATE_EXPECTATIONS = {
     "926608": ("Gun Vendor", 4813, 0.7106443, -0.5488864),
     "926605": ("Hutch Spindler", 4813, 0.7100012, -0.5481656),
-}
-# Split the colocated Nomad Camp vendors to opposite sides of the camp.
-LOCAL_MARKER_COORDINATE_OFFSETS = {
-    "926608": (0.00018, 0.00054),
-    "926605": (-0.00018, -0.00054),
 }
 REQUEST_HEADERS = {
     "Accept-Encoding": "identity",
@@ -523,12 +517,6 @@ def build_output(
         for marker in current.get("markers", [])
         if marker.get("slug") is not None
     }
-    location_by_slug = {str(location["id"]): location for location in locations}
-    coordinate_anchor = location_by_slug.get(LOCAL_MARKER_COORDINATE_ANCHOR_SLUG)
-    if LOCAL_MARKER_COORDINATE_OFFSETS and coordinate_anchor is None:
-        raise ValueError(
-            f"Local coordinate override anchor {LOCAL_MARKER_COORDINATE_ANCHOR_SLUG} is missing"
-        )
     markers = []
     details = {}
     for location in locations:
@@ -563,10 +551,7 @@ def build_output(
                 or round(marker_lat, 7) != expected_lat
                 or round(marker_lng, 7) != expected_lng
             ):
-                raise ValueError(f"Local coordinate override {slug} no longer matches its source marker")
-            lat_offset, lng_offset = LOCAL_MARKER_COORDINATE_OFFSETS[slug]
-            marker_lat = float(coordinate_anchor["latitude"]) + lat_offset
-            marker_lng = float(coordinate_anchor["longitude"]) + lng_offset
+                raise ValueError(f"Local marker coordinates {slug} no longer match their source marker")
         marker = {
             "id": f"{GAME_SLUG}:{MAP_SLUG}:{slug}:{source_type_slug}",
             "slug": slug,

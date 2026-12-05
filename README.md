@@ -48,7 +48,8 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Jobs & Activities and Fixer pins are hidden by default; admin hide/unhide overrides are saved per pin in SQLite and take precedence over JSON defaults
 - Edit notes on default markers; editing their names/categories and resetting edits require admin mode, while source coordinates and regions stay fixed
 - Add, edit, and delete custom markers that use their selected category's icon and filters
-- Import and export importance and completion states, hidden markers, custom markers, and default marker overrides as JSON
+- Admin-only import/export of importance and completion states, hidden markers, custom markers, and default marker overrides as JSON
+- Admin-only Reset to Defaults clears SQLite user data while preserving the admin password and restores the currently bundled map defaults
 - Persistent SQLite storage instead of browser sessions
 - Single-user setup with a lightweight admin mode to help prevent accidental changes
 - Self-hosted with Docker Compose, Traefik, and Nginx
@@ -196,7 +197,7 @@ https://mapgenie.io/api/v1/maps/115/data
 
 It deterministically regenerates `assets/data/map-data.json`, `assets/data/location-details.json`, and the local marker sprite in `assets/images/markers@2x.png`. This includes map settings, region geometry and styling, categories, sprite positions and dimensions, markers and their default visibility, descriptions, related-location links, tags, and media metadata. Jobs & Activities and Fixer markers are hidden by default; per-pin SQLite visibility rows override those JSON defaults. Premium categories are excluded, invalid or inconsistent responses fail before replacing existing data, and unchanged output is not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
 
-The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I) and the Landmark-category Red Dirt Bar marker are excluded. Aldecaldo Camp Apartment (II) is renamed Aldecaldo Camp, with the Nomad Camp Gun Vendor and Hutch Spindler offset to opposite sides by `0.00054` longitude and `0.00018` latitude. The Food Vendor in region `4807` at `(0.6802951, -0.7480472)` is renamed Red Dirt Bar. Default descriptions are omitted from Locations and Services except for Fixers; media and tags are preserved. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
+The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment, including Mobile Camp; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I), Nomad Camp, and the Landmark-category Red Dirt Bar marker are excluded. Aldecaldo Camp Apartment (II) is renamed Aldecaldo Camp; the Gun Vendor and Hutch Spindler retain their source coordinates. The Food Vendor in region `4807` at `(0.6802951, -0.7480472)` is renamed Red Dirt Bar. Default descriptions are omitted from Locations and Services except for Fixers; media and tags are preserved. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
 
 ### Local marker links
 
@@ -232,11 +233,12 @@ docker compose logs traefik
 
 ## API
 
-Admin password check:
+Admin endpoints:
 
 ```text
 POST   /api/v1/admin/login
 POST   /api/v1/admin/password
+POST   /api/v1/admin/reset
 ```
 
 The importance-marking routes follow the same basic shape used by the original map:

@@ -197,6 +197,53 @@ class MarkerOverrideApiTests(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["value"], "1234")
 
+    def test_reset_clears_user_data_and_preserves_admin_password(self):
+        with server.connect() as db:
+            db.execute(
+                """INSERT INTO marked_locations
+                   (map_id, location_id, important, hidden, completed, updated_at)
+                   VALUES (115, 'marker-1', 1, 1, 1, 'updated')"""
+            )
+            db.execute(
+                """INSERT INTO custom_markers
+                   (id, map_id, name, type_slug, latitude, longitude, notes, created_at, updated_at)
+                   VALUES ('custom-1', 115, 'My marker', 'custom', 1, 2, '', 'created', 'updated')"""
+            )
+            db.execute(
+                """INSERT INTO marker_overrides
+                   (map_id, location_id, name, type_slug, description, updated_at)
+                   VALUES (115, 'marker-2', 'Edited', '1732', 'Details', 'updated')"""
+            )
+            db.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('extra_setting', 'value')"
+            )
+
+        status, response = self.request_json("POST", "/api/v1/admin/reset", {})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(response, {
+            "reset": True,
+            "deleted": {
+                "markedLocations": 1,
+                "customMarkers": 1,
+                "markerOverrides": 1,
+            },
+        })
+        with server.connect() as db:
+            remaining = {
+                table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                for table in ("marked_locations", "custom_markers", "marker_overrides")
+            }
+            settings = db.execute(
+                "SELECT key, value FROM app_settings ORDER BY key"
+            ).fetchall()
+        self.assertEqual(remaining, {
+            "marked_locations": 0,
+            "custom_markers": 0,
+            "marker_overrides": 0,
+        })
+        self.assertEqual([(row["key"], row["value"]) for row in settings], [("admin_password", "1234")])
+
     def test_marker_override_can_be_saved_imported_and_reset(self):
         override = {
             "mapId": 115,

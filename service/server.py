@@ -433,6 +433,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                     )
                 return self.send_json(200, {"updated": True})
 
+            if path == "/api/v1/admin/reset":
+                with connect() as db:
+                    deleted = {
+                        "markedLocations": db.execute("DELETE FROM marked_locations").rowcount,
+                        "customMarkers": db.execute("DELETE FROM custom_markers").rowcount,
+                        "markerOverrides": db.execute("DELETE FROM marker_overrides").rowcount,
+                    }
+                    db.execute("DELETE FROM app_settings WHERE key != 'admin_password'")
+                return self.send_json(200, {"reset": True, "deleted": deleted})
+
             if path == "/api/v1/user/custom-markers":
                 marker = validate_marker(payload)
                 now = utc_now()
