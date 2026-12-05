@@ -2,7 +2,7 @@
 
 A self-hosted interactive map for Cyberpunk 2077 collectors who want to track locations across Night City without a subscription or an arbitrary tracking limit.
 
-The application includes 720 locations across 17 populated marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent importance marks, custom markers, and JSON backup/restore.
+The application includes 720 locations across 17 populated marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent importance marks, editable default markers, custom markers, and JSON backup/restore.
 
 > [!IMPORTANT]
 > ### A note to the developers at MapGenie and IGN
@@ -43,8 +43,9 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Inline collected/missing status and one-click progress controls for related loot
 - Search, category, and marker filters with All, Highlight Important, Only Important, and Only Custom views
 - Unlimited important-location tracking with `!` badges on important pins
+- Edit default marker names, categories, and descriptions while preserving source coordinates and regions; reset any edit to the source map data
 - Add, edit, and delete custom markers that use their selected category's icon and filters
-- Import and export progress as JSON
+- Import and export progress, custom markers, and default marker overrides as JSON
 - Persistent SQLite storage instead of browser sessions
 - Single-user, authentication-free setup for personal use
 - Self-hosted with Docker Compose, Traefik, and Nginx
@@ -195,7 +196,7 @@ The updater preserves local category overrides. MapGenie category `1724` is disp
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores importance marks and custom markers |
+| SQLite | Stores importance marks, custom markers, and default marker overrides |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.

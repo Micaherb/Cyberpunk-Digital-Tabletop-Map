@@ -82,7 +82,7 @@
         </dl>
         <div class="detail-actions">
           <button id="importantButton" class="primary-button">Mark as important</button>
-          <button id="editCustomButton" hidden>Edit</button>
+          <button id="editMarkerButton">Edit</button>
           <button id="deleteCustomButton" class="danger-button" hidden>Delete</button>
         </div>
       </article>
@@ -91,19 +91,20 @@
 
   <dialog id="markerDialog">
     <form id="markerForm">
-      <div class="dialog-header"><div><span class="game-label">CUSTOM LOCATION</span><h2 id="markerDialogTitle">Add marker</h2></div><button type="button" class="icon-btn" data-close="markerDialog">×</button></div>
+      <div class="dialog-header"><div><span id="markerDialogContext" class="game-label">CUSTOM LOCATION</span><h2 id="markerDialogTitle">Add marker</h2></div><button type="button" class="icon-btn" data-close="markerDialog">×</button></div>
       <input id="customId" type="hidden" />
+      <input id="defaultSlug" type="hidden" />
       <label>Name<input id="customName" required maxlength="100" /></label>
       <label>Category<select id="customType" required></select></label>
       <div class="coordinates-row"><label>Latitude<input id="customLat" type="number" step="any" required /></label><label>Longitude<input id="customLng" type="number" step="any" required /></label></div>
-      <label>Notes<textarea id="customNotes" rows="3" maxlength="500"></textarea></label>
-      <div class="dialog-actions"><button type="button" data-close="markerDialog">Cancel</button><button class="primary-button" type="submit">Save marker</button></div>
+      <label><span id="markerNotesLabel">Notes</span><textarea id="customNotes" rows="3" maxlength="10000"></textarea></label>
+      <div class="dialog-actions"><button type="button" data-close="markerDialog">Cancel</button><button id="resetMarkerButton" type="button" class="danger-button" hidden>Reset to default</button><button id="markerSaveButton" class="primary-button" type="submit">Save marker</button></div>
     </form>
   </dialog>
 
   <dialog id="dataDialog">
     <div class="dialog-header"><div><span class="game-label">LOCAL DATA</span><h2>Import / Export</h2></div><button type="button" class="icon-btn" data-close="dataDialog">×</button></div>
-    <p>Importance marks and custom markers are stored in the local SQLite database.</p>
+    <p>Importance marks, custom markers, and default marker overrides are stored in the local SQLite database.</p>
     <div class="data-actions">
       <button id="exportButton" class="primary-button">Export JSON</button>
       <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json" /></label>
@@ -113,6 +114,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=33"></script>
+  <script src="assets/js/app.js?v=36"></script>
 </body>
 </html>

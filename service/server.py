@@ -51,10 +51,22 @@ def initialize_database():
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS marker_overrides (
+                map_id INTEGER NOT NULL,
+                location_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                type_slug TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (map_id, location_id)
+            );
+
             CREATE INDEX IF NOT EXISTS idx_marked_locations_map
                 ON marked_locations (map_id);
             CREATE INDEX IF NOT EXISTS idx_custom_markers_map
                 ON custom_markers (map_id);
+            CREATE INDEX IF NOT EXISTS idx_marker_overrides_map
+                ON marker_overrides (map_id);
             """
         )
         columns = {row["name"] for row in db.execute("PRAGMA table_info(marked_locations)")}
@@ -62,6 +74,32 @@ def initialize_database():
             db.execute("ALTER TABLE marked_locations RENAME COLUMN found TO important")
         elif "found" in columns and "important" in columns:
             raise RuntimeError("marked_locations contains both found and important columns")
+        override_columns = {row["name"] for row in db.execute("PRAGMA table_info(marker_overrides)")}
+        if {"latitude", "longitude", "region_id"} & override_columns:
+            required_columns = {"map_id", "location_id", "name", "type_slug", "description", "updated_at"}
+            if not required_columns.issubset(override_columns):
+                raise RuntimeError("marker_overrides has an unsupported legacy schema")
+            db.execute("DROP INDEX IF EXISTS idx_marker_overrides_map")
+            db.execute("ALTER TABLE marker_overrides RENAME TO marker_overrides_legacy")
+            db.execute(
+                """CREATE TABLE marker_overrides (
+                    map_id INTEGER NOT NULL,
+                    location_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    type_slug TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (map_id, location_id)
+                )"""
+            )
+            db.execute(
+                """INSERT INTO marker_overrides
+                   (map_id, location_id, name, type_slug, description, updated_at)
+                   SELECT map_id, location_id, name, type_slug, description, updated_at
+                   FROM marker_overrides_legacy"""
+            )
+            db.execute("DROP TABLE marker_overrides_legacy")
+            db.execute("CREATE INDEX idx_marker_overrides_map ON marker_overrides (map_id)")
 
 
 def marker_from_row(row):
@@ -99,6 +137,43 @@ def validate_marker(payload, marker_id=None):
         "latitude": latitude,
         "longitude": longitude,
         "notes": str(payload.get("notes") or "")[:500],
+    }
+
+
+def marker_override_from_row(row):
+    return {
+        "locationId": row["location_id"],
+        "mapId": row["map_id"],
+        "name": row["name"],
+        "type": row["type_slug"],
+        "description": row["description"],
+        "updatedAt": row["updated_at"],
+    }
+
+
+def validate_marker_override(payload, location_id):
+    location_id = str(location_id or "").strip()
+    if not location_id:
+        raise ValueError("locationId is required")
+    name = str(payload.get("name", "")).strip()
+    if not name:
+        raise ValueError("name is required")
+    if len(name) > 100:
+        raise ValueError("name must be 100 characters or fewer")
+    type_slug = str(payload.get("type") or "").strip()
+    if not type_slug:
+        raise ValueError("type is required")
+    description = payload.get("description", "")
+    if not isinstance(description, str):
+        raise ValueError("description must be a string")
+    if len(description) > 10000:
+        raise ValueError("description must be 10000 characters or fewer")
+    return {
+        "map_id": int(payload.get("mapId", DEFAULT_MAP_ID)),
+        "location_id": str(location_id),
+        "name": name,
+        "type_slug": type_slug,
+        "description": description,
     }
 
 
@@ -170,12 +245,22 @@ class ApiHandler(BaseHTTPRequestHandler):
                 ).fetchall()
             return self.send_json(200, {"markers": [marker_from_row(row) for row in rows]})
 
+        if path == "/api/v1/user/marker-overrides":
+            map_id = self.map_id_from(query)
+            with connect() as db:
+                rows = db.execute(
+                    "SELECT * FROM marker_overrides WHERE map_id = ? ORDER BY location_id",
+                    (map_id,),
+                ).fetchall()
+            return self.send_json(200, {"overrides": [marker_override_from_row(row) for row in rows]})
+
         return self.send_json(404, {"error": "not found"})
 
     def do_PUT(self):
         path, query = self.route()
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
+        override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
         try:
             payload = self.read_json()
             if location_match:
@@ -207,6 +292,30 @@ class ApiHandler(BaseHTTPRequestHandler):
                     )
                     row = db.execute("SELECT * FROM custom_markers WHERE id = ?", (marker_id,)).fetchone()
                 return self.send_json(200, marker_from_row(row))
+
+            if override_match:
+                location_id = unquote(override_match.group(1))
+                override = validate_marker_override(payload, location_id)
+                now = utc_now()
+                with connect() as db:
+                    db.execute(
+                        """INSERT INTO marker_overrides
+                           (map_id, location_id, name, type_slug, description, updated_at)
+                           VALUES (?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(map_id, location_id)
+                           DO UPDATE SET name = excluded.name, type_slug = excluded.type_slug,
+                               description = excluded.description,
+                               updated_at = excluded.updated_at""",
+                        (
+                            override["map_id"], override["location_id"], override["name"], override["type_slug"],
+                            override["description"], now,
+                        ),
+                    )
+                    row = db.execute(
+                        "SELECT * FROM marker_overrides WHERE map_id = ? AND location_id = ?",
+                        (override["map_id"], location_id),
+                    ).fetchone()
+                return self.send_json(200, marker_override_from_row(row))
         except (ValueError, json.JSONDecodeError) as error:
             return self.send_json(400, {"error": str(error)})
         return self.send_json(404, {"error": "not found"})
@@ -238,6 +347,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not isinstance(custom_values, list) or not all(isinstance(value, dict) for value in custom_values):
                     raise ValueError("custom must be an array of marker objects")
                 markers = [validate_marker({**value, "mapId": map_id}, value.get("id")) for value in custom_values]
+                override_values = None
+                if "markerOverrides" in payload:
+                    override_values = payload["markerOverrides"]
+                    if not isinstance(override_values, list) or not all(isinstance(value, dict) for value in override_values):
+                        raise ValueError("markerOverrides must be an array of override objects")
+                    overrides = [
+                        validate_marker_override({**value, "mapId": map_id}, value.get("locationId"))
+                        for value in override_values
+                    ]
+                else:
+                    overrides = []
                 now = utc_now()
                 with connect() as db:
                     db.execute("DELETE FROM marked_locations WHERE map_id = ?", (map_id,))
@@ -252,7 +372,25 @@ class ApiHandler(BaseHTTPRequestHandler):
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         [(marker["id"], map_id, marker["name"], marker["type_slug"], marker["latitude"], marker["longitude"], marker["notes"], now, now) for marker in markers],
                     )
-                return self.send_json(200, {"important": len(important), "customMarkers": len(markers)})
+                    if override_values is not None:
+                        db.execute("DELETE FROM marker_overrides WHERE map_id = ?", (map_id,))
+                        db.executemany(
+                            """INSERT INTO marker_overrides
+                               (map_id, location_id, name, type_slug, description, updated_at)
+                               VALUES (?, ?, ?, ?, ?, ?)""",
+                            [
+                                (
+                                    override["map_id"], override["location_id"], override["name"], override["type_slug"],
+                                    override["description"], now,
+                                )
+                                for override in overrides
+                            ],
+                        )
+                return self.send_json(200, {
+                    "important": len(important),
+                    "customMarkers": len(markers),
+                    "markerOverrides": len(overrides) if override_values is not None else None,
+                })
         except (ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
             return self.send_json(400, {"error": str(error)})
         return self.send_json(404, {"error": "not found"})
@@ -261,6 +399,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         path, query = self.route()
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
+        override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
         try:
             payload = self.read_json()
             map_id = self.map_id_from(query, payload)
@@ -282,6 +421,15 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if cursor.rowcount == 0:
                     return self.send_json(404, {"error": "custom marker not found"})
                 return self.send_json(200, {"id": marker_id, "deleted": True})
+
+            if override_match:
+                location_id = unquote(override_match.group(1))
+                with connect() as db:
+                    cursor = db.execute(
+                        "DELETE FROM marker_overrides WHERE map_id = ? AND location_id = ?",
+                        (map_id, location_id),
+                    )
+                return self.send_json(200, {"locationId": location_id, "deleted": cursor.rowcount > 0})
         except (ValueError, json.JSONDecodeError) as error:
             return self.send_json(400, {"error": str(error)})
         return self.send_json(404, {"error": "not found"})

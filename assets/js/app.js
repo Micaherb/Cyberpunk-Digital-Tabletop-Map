@@ -23,6 +23,9 @@
 
   let data;
   let locationDetails = {};
+  let baseMarkers = new Map();
+  let baseLocationDetails = {};
+  let markerOverrides = new Map();
   let map;
   let basemapProviders;
   let activeBasemap;
@@ -134,6 +137,26 @@
       type: categorySlugs.has(item.type) ? item.type : defaultType.slug,
       custom: true
     }));
+  }
+
+  function applyMarkerOverrides() {
+    data.markers = [...baseMarkers.values()].map(marker => {
+      const override = markerOverrides.get(String(marker.slug));
+      const overrideType = override && typeBySlug.get(override.type);
+      if (!override) return marker;
+      return {
+        ...marker,
+        name: override.name,
+        type: overrideType && !overrideType.isParent ? override.type : marker.type
+      };
+    });
+    locationDetails = { ...baseLocationDetails };
+    for (const [locationId, override] of markerOverrides) {
+      locationDetails[locationId] = {
+        ...(baseLocationDetails[locationId] || {}),
+        description: override.description
+      };
+    }
   }
 
   function refreshEntries() {
@@ -317,7 +340,14 @@
     for (const item of state.custom) {
       customCounts.set(item.type, (customCounts.get(item.type) || 0) + 1);
     }
-    const countForType = type => type.count + (customCounts.get(type.slug) || 0);
+    const categoryAdjustments = new Map();
+    for (const item of data.markers) {
+      const base = baseMarkers.get(String(item.slug));
+      if (!base || base.type === item.type) continue;
+      categoryAdjustments.set(base.type, (categoryAdjustments.get(base.type) || 0) - 1);
+      categoryAdjustments.set(item.type, (categoryAdjustments.get(item.type) || 0) + 1);
+    }
+    const countForType = type => type.count + (customCounts.get(type.slug) || 0) + (categoryAdjustments.get(type.slug) || 0);
 
     elements.filters.innerHTML = groups.map((group, groupIndex) => {
       const total = group.children.reduce((sum, type) => sum + countForType(type), 0);
@@ -527,7 +557,7 @@
     const isImportant = important.has(progressKey(item));
     detailElement("#importantButton").textContent = isImportant ? "Important" : "Mark as important";
     detailElement("#importantButton").classList.toggle("is-important", isImportant);
-    detailElement("#editCustomButton").hidden = !item.custom;
+    detailElement("#editMarkerButton").hidden = false;
     detailElement("#deleteCustomButton").hidden = !item.custom;
     elements.details.hidden = false;
     elements.details.scrollTop = 0;
@@ -726,30 +756,66 @@
   }
 
   function openMarkerDialog(item = null, latlng = null) {
-    $("#markerDialogTitle").textContent = item ? "Edit marker" : "Add marker";
-    $("#customId").value = item?.id || "";
+    const isDefault = Boolean(item && !item.custom);
+    $("#markerDialogTitle").textContent = isDefault ? "Edit default marker" : item ? "Edit custom marker" : "Add custom marker";
+    $("#markerDialogContext").textContent = isDefault ? "DEFAULT LOCATION" : "CUSTOM LOCATION";
+    $("#customId").value = item?.custom ? item.id : "";
+    $("#defaultSlug").value = isDefault ? String(item.slug) : "";
     $("#customName").value = item?.name || "";
     const defaultType = data.types.find(type => !type.isParent)?.slug;
     $("#customType").value = item?.type && typeBySlug.has(item.type) ? item.type : defaultType;
-    $("#customLat").value = (item?.lat ?? latlng?.lat ?? data.map.initialLat).toFixed(7);
-    $("#customLng").value = (item?.lng ?? latlng?.lng ?? data.map.initialLng).toFixed(7);
-    $("#customNotes").value = item?.notes || "";
+    const latitude = item?.lat ?? latlng?.lat ?? data.map.initialLat;
+    const longitude = item?.lng ?? latlng?.lng ?? data.map.initialLng;
+    $("#customLat").value = isDefault ? String(latitude) : latitude.toFixed(7);
+    $("#customLng").value = isDefault ? String(longitude) : longitude.toFixed(7);
+    $("#customLat").readOnly = isDefault;
+    $("#customLng").readOnly = isDefault;
+    $("#markerNotesLabel").textContent = "Notes";
+    $("#customNotes").maxLength = isDefault ? 10000 : 500;
+    $("#customNotes").value = isDefault
+      ? locationDetails[String(item.slug)]?.description || ""
+      : item?.notes || "";
+    $("#resetMarkerButton").hidden = !isDefault;
+    $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(String(item.slug));
+    $("#markerSaveButton").textContent = isDefault ? "Save changes" : "Save marker";
     $("#markerDialog").showModal();
     setTimeout(() => $("#customName").focus(), 0);
   }
 
-  async function saveCustomMarker(event) {
+  async function saveMarker(event) {
     event.preventDefault();
     const id = $("#customId").value;
-    const item = {
-      ...(id ? { id } : {}), mapId: MAP_ID,
-      name: $("#customName").value.trim(), type: $("#customType").value,
-      lat: Number($("#customLat").value), lng: Number($("#customLng").value), notes: $("#customNotes").value.trim(),
-      regionId: null, custom: true
-    };
+    const locationId = $("#defaultSlug").value;
     const submit = event.currentTarget.querySelector("button[type=submit]");
     submit.disabled = true;
     try {
+      if (locationId) {
+        const targetId = selectedId;
+        const saved = await apiFetch(`/api/v1/user/marker-overrides/${encodeURIComponent(locationId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            mapId: MAP_ID,
+            name: $("#customName").value.trim(),
+            type: $("#customType").value,
+            description: $("#customNotes").value
+          })
+        });
+        markerOverrides.set(locationId, saved);
+        applyMarkerOverrides();
+        activeTypes.add(saved.type);
+        savePreferences();
+        $("#markerDialog").close();
+        refreshEntries(); renderFilters(); renderMarkers(); openDetails(targetId);
+        showToast("Marker override saved");
+        return;
+      }
+
+      const item = {
+        ...(id ? { id } : {}), mapId: MAP_ID,
+        name: $("#customName").value.trim(), type: $("#customType").value,
+        lat: Number($("#customLat").value), lng: Number($("#customLng").value), notes: $("#customNotes").value.trim(),
+        regionId: null, custom: true
+      };
       const saved = await apiFetch(id ? `/api/v1/user/custom-markers/${encodeURIComponent(id)}` : "/api/v1/user/custom-markers", {
         method: id ? "PUT" : "POST",
         body: JSON.stringify(item)
@@ -762,6 +828,28 @@
       showToast(error.message);
     } finally {
       submit.disabled = false;
+    }
+  }
+
+  async function resetMarkerOverride() {
+    const locationId = $("#defaultSlug").value;
+    const marker = baseMarkers.get(locationId);
+    if (!locationId || !marker) return;
+    const button = $("#resetMarkerButton");
+    button.disabled = true;
+    try {
+      await apiFetch(`/api/v1/user/marker-overrides/${encodeURIComponent(locationId)}?mapId=${MAP_ID}`, { method: "DELETE" });
+      markerOverrides.delete(locationId);
+      applyMarkerOverrides();
+      activeTypes.add(marker.type);
+      savePreferences();
+      $("#markerDialog").close();
+      refreshEntries(); renderFilters(); renderMarkers(); openDetails(marker.id);
+      showToast("Marker reset to default");
+    } catch (error) {
+      showToast(error.message);
+    } finally {
+      button.disabled = !markerOverrides.has(locationId);
     }
   }
 
@@ -795,7 +883,13 @@
   }
 
   function exportData() {
-    const payload = { version: 3, exportedAt: new Date().toISOString(), important: [...important], custom: state.custom };
+    const payload = {
+      version: 4,
+      exportedAt: new Date().toISOString(),
+      important: [...important],
+      custom: state.custom,
+      markerOverrides: [...markerOverrides.values()]
+    };
     const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
     link.href = url; link.download = `night-city-progress-${new Date().toISOString().slice(0,10)}.json`; link.click();
@@ -807,16 +901,25 @@
       const payload = JSON.parse(await file.text());
       const importantLocations = payload.important ?? payload.found;
       if (!Array.isArray(importantLocations) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
+      if (payload.markerOverrides !== undefined && !Array.isArray(payload.markerOverrides)) throw new Error("Invalid marker overrides in backup");
       const result = await apiFetch("/api/v1/user/import", {
         method: "POST",
-        body: JSON.stringify({ mapId: MAP_ID, important: importantLocations, custom: payload.custom })
+        body: JSON.stringify({
+          mapId: MAP_ID,
+          important: importantLocations,
+          custom: payload.custom,
+          ...(payload.markerOverrides !== undefined ? { markerOverrides: payload.markerOverrides } : {})
+        })
       });
-      const [mapState, customState] = await Promise.all([
+      const [mapState, customState, overrideState] = await Promise.all([
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
-        apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`)
+        apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
+        apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
       ]);
       important = new Set(Object.keys(mapState.important || {}));
       state.custom = normalizeCustomMarkers(customState.markers || []);
+      markerOverrides = new Map((overrideState.overrides || []).map(override => [String(override.locationId), override]));
+      applyMarkerOverrides();
       refreshEntries(); renderFilters(); renderMarkers(); closeDetails(); showToast(`${result.important} importance marks imported`);
     } catch (error) { showToast(error.message); }
   }
@@ -869,9 +972,10 @@
     });
     $("#importantButton").addEventListener("click", toggleImportant);
     $("#addMarkerButton").addEventListener("click", beginAddMode);
-    $("#editCustomButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
+    $("#editMarkerButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
     $("#deleteCustomButton").addEventListener("click", deleteCustom);
-    $("#markerForm").addEventListener("submit", saveCustomMarker);
+    $("#markerForm").addEventListener("submit", saveMarker);
+    $("#resetMarkerButton").addEventListener("click", resetMarkerOverride);
     $("#dataButton").addEventListener("click", () => $("#dataDialog").showModal());
     $("#exportButton").addEventListener("click", exportData);
     $("#importInput").addEventListener("change", event => { if (event.target.files[0]) importData(event.target.files[0]); event.target.value = ""; });
@@ -890,15 +994,18 @@
 
   async function initialize() {
     try {
-      const [mapFile, detailsFile, mapState, customState] = await Promise.all([
+      const [mapFile, detailsFile, mapState, customState, overrideState] = await Promise.all([
         fetch("assets/data/map-data.json?v=11").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
         fetch("assets/data/location-details.json?v=4").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
-        apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`)
+        apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
+        apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
       ]);
       data = mapFile;
       applyMarkerSpriteMetadata();
       locationDetails = detailsFile;
+      baseMarkers = new Map(data.markers.map(marker => [String(marker.slug), marker]));
+      baseLocationDetails = detailsFile;
       important = new Set(Object.keys(mapState.important || {}));
       state.custom = customState.markers || [];
 
@@ -917,6 +1024,8 @@
         showToast("Browser progress migrated to SQLite");
       }
       typeBySlug = new Map(data.types.map(type => [type.slug, type]));
+      markerOverrides = new Map((overrideState.overrides || []).map(override => [String(override.locationId), override]));
+      applyMarkerOverrides();
       state.custom = normalizeCustomMarkers(state.custom);
       const leafTypes = data.types.filter(type => !type.isParent);
       activeTypes = new Set(leafTypes.filter(type => !state.hiddenTypes.includes(type.slug)).map(type => type.slug));
