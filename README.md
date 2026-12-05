@@ -41,13 +41,14 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Vehicle Contract and Side Job markers are included under Gig; empty Main Job Objective and Point of Interest categories remain available
 - Rich location descriptions and clickable links between related locations
 - Inline collected/missing status and one-click progress controls for related loot
-- Search, category, and marker filters with All, Highlight Important, Only Important, and Only Custom views
+- Search, category, and marker filters with All, Highlight Important, Only Important, and admin-only Show Hidden views
 - Unlimited important-location tracking with `!` badges on important pins
-- Edit default marker names, categories, and descriptions while preserving source coordinates and regions; reset any edit to the source map data
+- Admin-only hiding and restoring of default markers without deleting their map data
+- Edit default marker names and categories while preserving source coordinates and regions; changing descriptions and resetting edits require admin mode
 - Add, edit, and delete custom markers that use their selected category's icon and filters
-- Import and export progress, custom markers, and default marker overrides as JSON
+- Import and export important and hidden markers, custom markers, and default marker overrides as JSON
 - Persistent SQLite storage instead of browser sessions
-- Single-user, authentication-free setup for personal use
+- Single-user setup with a lightweight admin mode to help prevent accidental changes
 - Self-hosted with Docker Compose, Traefik, and Nginx
 - Automatic Let's Encrypt TLS certificates and renewal
 - Automatic HTTP-to-HTTPS redirect with HTTP/2 support
@@ -69,6 +70,12 @@ docker compose up --build -d
 ```
 
 Open <http://localhost:8081>.
+
+The admin key button in the filters sidebar enables admin mode. The default password is `1234`; this simple prompt is intended only to prevent accidental changes, not as a security boundary. To update the password directly in SQLite:
+
+```bash
+sqlite3 data/night-city.db "UPDATE app_settings SET value='your-new-password' WHERE key='admin_password';"
+```
 
 ### Run with automatic TLS
 
@@ -196,7 +203,7 @@ The updater preserves local category overrides. MapGenie category `1724` is disp
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores importance marks, custom markers, and default marker overrides |
+| SQLite | Stores importance marks, hidden marker flags, custom markers, and default marker overrides |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.
@@ -219,6 +226,12 @@ docker compose logs traefik
 
 ## API
 
+Admin password check:
+
+```text
+POST   /api/v1/admin/login
+```
+
 The importance-marking routes follow the same basic shape used by the original map:
 
 ```text
@@ -226,6 +239,8 @@ GET    /api/v1/user/map-data/115
 PUT    /api/v1/user/locations/:locationId
 DELETE /api/v1/user/locations/:locationId
 DELETE /api/v1/user/locations?mapId=115
+PUT    /api/v1/user/locations/:locationId/hidden
+DELETE /api/v1/user/locations/:locationId/hidden
 ```
 
 Custom marker and backup routes:

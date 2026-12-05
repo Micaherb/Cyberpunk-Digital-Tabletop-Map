@@ -9,7 +9,7 @@
   const preferences = loadJson(PREFERENCES_KEY, { hiddenTypes: [], layer: "map" });
   const legacyProgressFilter = preferences.progressFilter === "found" ? "important" : null;
   const progressFilter = legacyProgressFilter || preferences.progressFilter;
-  const savedProgressFilter = ["all", "highlight-important", "important", "custom"].includes(progressFilter)
+  const savedProgressFilter = ["all", "highlight-important", "important"].includes(progressFilter)
     ? progressFilter
     : "highlight-important";
   const legacyLayer = Number(preferences.layer) === 1 ? "satellite" : "map";
@@ -41,6 +41,8 @@
   let entryBySlug = new Map();
   let activeTypes = new Set();
   let important = new Set();
+  let hidden = new Set();
+  let adminMode = false;
   let selectedId = null;
   let addMode = false;
   let toastTimer;
@@ -77,6 +79,43 @@
     elements.toast.textContent = text;
     elements.toast.classList.add("show");
     toastTimer = setTimeout(() => elements.toast.classList.remove("show"), 2200);
+  }
+
+  function setAdminMode(enabled) {
+    adminMode = enabled;
+    const adminButton = $("#adminButton");
+    adminButton.setAttribute("aria-pressed", String(adminMode));
+    adminButton.setAttribute("aria-label", adminMode ? "Disable admin mode" : "Enable admin mode");
+    adminButton.title = adminMode ? "Admin mode enabled" : "Enable admin mode";
+    $("#hiddenFilterButton").hidden = !adminMode;
+    if (!adminMode && state.progressFilter === "hidden") {
+      state.progressFilter = "highlight-important";
+      savePreferences();
+      const selectedItem = getItem(selectedId);
+      if (selectedItem && !selectedItem.custom && hidden.has(progressKey(selectedItem))) closeDetails();
+    }
+
+    const defaultSlug = $("#defaultSlug").value;
+    const isDefault = Boolean(defaultSlug);
+    $("#customName").readOnly = isDefault && !adminMode;
+    $("#customType").disabled = isDefault && !adminMode;
+    $("#customNotes").readOnly = isDefault && !adminMode;
+    $("#markerSaveButton").hidden = isDefault && !adminMode;
+    $("#resetMarkerButton").hidden = !defaultSlug || !adminMode;
+    $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(defaultSlug);
+    if (selectedId !== null) openDetails(selectedId);
+    renderMarkers();
+  }
+
+  function openAdminDialog() {
+    $("#adminPassword").value = "";
+    $("#adminError").textContent = "";
+    $("#adminError").hidden = true;
+    $("#adminPassword").closest("label").hidden = adminMode;
+    $("#adminSubmitButton").hidden = adminMode;
+    $("#disableAdminButton").hidden = !adminMode;
+    $("#adminDialog").showModal();
+    if (!adminMode) setTimeout(() => $("#adminPassword").focus(), 0);
   }
 
   function applyMarkerSpriteMetadata() {
@@ -231,8 +270,9 @@
   function isVisible(item, query) {
     if (!activeTypes.has(item.type)) return false;
     const isImportant = important.has(progressKey(item));
+    const isHidden = !item.custom && hidden.has(progressKey(item));
     if (state.progressFilter === "important" && !isImportant) return false;
-    if (state.progressFilter === "custom" && !item.custom) return false;
+    if (state.progressFilter === "hidden" ? !isHidden : isHidden) return false;
     if (!query) return true;
     const typeName = typeBySlug.get(item.type)?.name || "Custom";
     return `${item.name} ${typeName} ${item.notes || ""}`.toLocaleLowerCase("en").includes(query);
@@ -497,9 +537,14 @@
       activeTypes.add(entry.item.type);
       filtersChanged = true;
     }
+    const entryIsHidden = !entry.item.custom && hidden.has(progressKey(entry.item));
     const entryIsImportant = important.has(progressKey(entry.item));
+    if (entryIsHidden && state.progressFilter !== "hidden") {
+      state.progressFilter = "hidden";
+      filtersChanged = true;
+    }
     const hiddenByProgress = (state.progressFilter === "important" && !entryIsImportant)
-      || (state.progressFilter === "custom" && !entry.item.custom);
+      || (state.progressFilter === "hidden" && !entryIsHidden);
     if (hiddenByProgress) {
       state.progressFilter = "all";
       filtersChanged = true;
@@ -555,8 +600,12 @@
     descriptionElement.hidden = !description?.trim();
     renderRelatedSummary(description || "");
     const isImportant = important.has(progressKey(item));
+    const isHidden = !item.custom && hidden.has(progressKey(item));
     detailElement("#importantButton").textContent = isImportant ? "Important" : "Mark as important";
     detailElement("#importantButton").classList.toggle("is-important", isImportant);
+    detailElement("#hiddenButton").hidden = item.custom || !adminMode;
+    detailElement("#hiddenButton").textContent = isHidden ? "Unhide" : "Hide";
+    detailElement("#hiddenButton").setAttribute("aria-pressed", String(isHidden));
     detailElement("#editMarkerButton").hidden = false;
     detailElement("#deleteCustomButton").hidden = !item.custom;
     elements.details.hidden = false;
@@ -591,6 +640,38 @@
       if (wasImportant) important.delete(key); else important.add(key);
       renderMarkers(); openDetails(selectedId);
       showToast(wasImportant ? "Importance mark removed" : "Location marked as important");
+    } catch (error) {
+      showToast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function toggleHidden() {
+    if (!selectedId) return;
+    if (!adminMode) return;
+    const item = getItem(selectedId);
+    if (!item || item.custom) return;
+    const key = progressKey(item);
+    const wasHidden = hidden.has(key);
+    const button = elements.details.querySelector("#hiddenButton");
+    button.disabled = true;
+    try {
+      await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}/hidden`, {
+        method: wasHidden ? "DELETE" : "PUT",
+        body: JSON.stringify({ mapId: MAP_ID })
+      });
+      if (wasHidden) {
+        hidden.delete(key);
+        if (state.progressFilter === "hidden") state.progressFilter = "all";
+      } else {
+        hidden.add(key);
+      }
+      savePreferences();
+      renderMarkers();
+      if (state.progressFilter === "hidden") openDetails(item.id);
+      else closeDetails();
+      showToast(wasHidden ? "Marker restored" : "Marker hidden");
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -762,8 +843,10 @@
     $("#customId").value = item?.custom ? item.id : "";
     $("#defaultSlug").value = isDefault ? String(item.slug) : "";
     $("#customName").value = item?.name || "";
+    $("#customName").readOnly = isDefault && !adminMode;
     const defaultType = data.types.find(type => !type.isParent)?.slug;
     $("#customType").value = item?.type && typeBySlug.has(item.type) ? item.type : defaultType;
+    $("#customType").disabled = isDefault && !adminMode;
     const latitude = item?.lat ?? latlng?.lat ?? data.map.initialLat;
     const longitude = item?.lng ?? latlng?.lng ?? data.map.initialLng;
     $("#customLat").value = isDefault ? String(latitude) : latitude.toFixed(7);
@@ -772,10 +855,12 @@
     $("#customLng").readOnly = isDefault;
     $("#markerNotesLabel").textContent = "Notes";
     $("#customNotes").maxLength = isDefault ? 10000 : 500;
+    $("#customNotes").readOnly = isDefault && !adminMode;
     $("#customNotes").value = isDefault
       ? locationDetails[String(item.slug)]?.description || ""
       : item?.notes || "";
-    $("#resetMarkerButton").hidden = !isDefault;
+    $("#markerSaveButton").hidden = isDefault && !adminMode;
+    $("#resetMarkerButton").hidden = !isDefault || !adminMode;
     $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(String(item.slug));
     $("#markerSaveButton").textContent = isDefault ? "Save changes" : "Save marker";
     $("#markerDialog").showModal();
@@ -791,13 +876,17 @@
     try {
       if (locationId) {
         const targetId = selectedId;
+        const currentMarker = entryBySlug.get(locationId)?.item;
+        if (!currentMarker) throw new Error("Default marker could not be found");
         const saved = await apiFetch(`/api/v1/user/marker-overrides/${encodeURIComponent(locationId)}`, {
           method: "PUT",
           body: JSON.stringify({
             mapId: MAP_ID,
-            name: $("#customName").value.trim(),
-            type: $("#customType").value,
-            description: $("#customNotes").value
+            name: adminMode ? $("#customName").value.trim() : currentMarker.name,
+            type: adminMode ? $("#customType").value : currentMarker.type,
+            description: adminMode
+              ? $("#customNotes").value
+              : locationDetails[String(locationId)]?.description || ""
           })
         });
         markerOverrides.set(locationId, saved);
@@ -832,6 +921,7 @@
   }
 
   async function resetMarkerOverride() {
+    if (!adminMode) return;
     const locationId = $("#defaultSlug").value;
     const marker = baseMarkers.get(locationId);
     if (!locationId || !marker) return;
@@ -884,9 +974,10 @@
 
   function exportData() {
     const payload = {
-      version: 4,
+      version: 5,
       exportedAt: new Date().toISOString(),
       important: [...important],
+      hidden: [...hidden],
       custom: state.custom,
       markerOverrides: [...markerOverrides.values()]
     };
@@ -901,12 +992,14 @@
       const payload = JSON.parse(await file.text());
       const importantLocations = payload.important ?? payload.found;
       if (!Array.isArray(importantLocations) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
+      if (payload.hidden !== undefined && !Array.isArray(payload.hidden)) throw new Error("Invalid hidden markers in backup");
       if (payload.markerOverrides !== undefined && !Array.isArray(payload.markerOverrides)) throw new Error("Invalid marker overrides in backup");
       const result = await apiFetch("/api/v1/user/import", {
         method: "POST",
         body: JSON.stringify({
           mapId: MAP_ID,
           important: importantLocations,
+          ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
           custom: payload.custom,
           ...(payload.markerOverrides !== undefined ? { markerOverrides: payload.markerOverrides } : {})
         })
@@ -917,6 +1010,7 @@
         apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
       ]);
       important = new Set(Object.keys(mapState.important || {}));
+      hidden = new Set(Object.keys(mapState.hidden || {}));
       state.custom = normalizeCustomMarkers(customState.markers || []);
       markerOverrides = new Map((overrideState.overrides || []).map(override => [String(override.locationId), override]));
       applyMarkerOverrides();
@@ -948,10 +1042,36 @@
     $("#showAllButton").addEventListener("click", () => { activeTypes = new Set([...typeBySlug.values()].filter(type => !type.isParent).map(type => type.slug)); savePreferences(); renderFilters(); renderMarkers(); });
     $("#hideAllButton").addEventListener("click", () => { activeTypes.clear(); savePreferences(); renderFilters(); renderMarkers(); });
     elements.progressFilters.forEach(button => button.addEventListener("click", () => {
+      if (button.dataset.progressFilter === "hidden" && !adminMode) return;
       state.progressFilter = button.dataset.progressFilter;
       savePreferences();
       renderMarkers();
     }));
+    $("#adminButton").addEventListener("click", openAdminDialog);
+    $("#adminForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const submit = $("#adminSubmitButton");
+      submit.disabled = true;
+      try {
+        await apiFetch("/api/v1/admin/login", {
+          method: "POST",
+          body: JSON.stringify({ password: $("#adminPassword").value })
+        });
+        setAdminMode(true);
+        $("#adminDialog").close();
+        showToast("Admin mode enabled");
+      } catch (error) {
+        $("#adminError").textContent = error.message;
+        $("#adminError").hidden = false;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    $("#disableAdminButton").addEventListener("click", () => {
+      setAdminMode(false);
+      $("#adminDialog").close();
+      showToast("Admin mode disabled");
+    });
     document.querySelectorAll("[data-basemap]").forEach(button => {
       button.addEventListener("click", () => setLayer(button.dataset.basemap));
     });
@@ -971,6 +1091,7 @@
       focusLocation(link.dataset.locationId);
     });
     $("#importantButton").addEventListener("click", toggleImportant);
+    $("#hiddenButton").addEventListener("click", toggleHidden);
     $("#addMarkerButton").addEventListener("click", beginAddMode);
     $("#editMarkerButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
     $("#deleteCustomButton").addEventListener("click", deleteCustom);
@@ -1007,6 +1128,7 @@
       baseMarkers = new Map(data.markers.map(marker => [String(marker.slug), marker]));
       baseLocationDetails = detailsFile;
       important = new Set(Object.keys(mapState.important || {}));
+      hidden = new Set(Object.keys(mapState.hidden || {}));
       state.custom = customState.markers || [];
 
       const legacyImportant = legacyState.important || legacyState.found || [];

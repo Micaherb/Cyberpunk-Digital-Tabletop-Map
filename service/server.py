@@ -35,6 +35,7 @@ def initialize_database():
                 map_id INTEGER NOT NULL,
                 location_id TEXT NOT NULL,
                 important INTEGER NOT NULL DEFAULT 1 CHECK (important IN (0, 1)),
+                hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (map_id, location_id)
             );
@@ -61,6 +62,11 @@ def initialize_database():
                 PRIMARY KEY (map_id, location_id)
             );
 
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_marked_locations_map
                 ON marked_locations (map_id);
             CREATE INDEX IF NOT EXISTS idx_custom_markers_map
@@ -69,11 +75,19 @@ def initialize_database():
                 ON marker_overrides (map_id);
             """
         )
+        db.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('admin_password', '1234')"
+        )
         columns = {row["name"] for row in db.execute("PRAGMA table_info(marked_locations)")}
         if "found" in columns and "important" not in columns:
             db.execute("ALTER TABLE marked_locations RENAME COLUMN found TO important")
         elif "found" in columns and "important" in columns:
             raise RuntimeError("marked_locations contains both found and important columns")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(marked_locations)")}
+        if "hidden" not in columns:
+            db.execute(
+                "ALTER TABLE marked_locations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))"
+            )
         override_columns = {row["name"] for row in db.execute("PRAGMA table_info(marker_overrides)")}
         if {"latitude", "longitude", "region_id"} & override_columns:
             required_columns = {"map_id", "location_id", "name", "type_slug", "description", "updated_at"}
@@ -219,13 +233,16 @@ class ApiHandler(BaseHTTPRequestHandler):
             map_id = int(match.group(1))
             with connect() as db:
                 rows = db.execute(
-                    "SELECT location_id FROM marked_locations WHERE map_id = ? AND important = 1",
+                    "SELECT location_id, important, hidden FROM marked_locations WHERE map_id = ?",
                     (map_id,),
                 ).fetchall()
-            important = {row["location_id"]: True for row in rows}
+            important = {row["location_id"]: True for row in rows if row["important"]}
+            hidden = {row["location_id"]: True for row in rows if row["hidden"]}
             return self.send_json(200, {
                 "important": important,
+                "hidden": hidden,
                 "importantLocationsCount": len(important),
+                "hiddenLocationsCount": len(hidden),
                 "hasPro": False,
                 "trackedCategoryIds": [],
                 "suggestions": [],
@@ -258,6 +275,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path, query = self.route()
+        hidden_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/hidden", path)
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
         override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
@@ -275,6 +293,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                         (map_id, location_id, utc_now()),
                     )
                 return self.send_json(200, {"locationId": location_id, "important": True})
+
+            if hidden_match:
+                location_id = unquote(hidden_match.group(1))
+                map_id = self.map_id_from(query, payload)
+                with connect() as db:
+                    db.execute(
+                        """INSERT INTO marked_locations (map_id, location_id, important, hidden, updated_at)
+                           VALUES (?, ?, 0, 1, ?)
+                           ON CONFLICT(map_id, location_id)
+                           DO UPDATE SET hidden = 1, updated_at = excluded.updated_at""",
+                        (map_id, location_id, utc_now()),
+                    )
+                return self.send_json(200, {"locationId": location_id, "hidden": True})
 
             if marker_match:
                 marker_id = unquote(marker_match.group(1))
@@ -324,6 +355,20 @@ class ApiHandler(BaseHTTPRequestHandler):
         path, _query = self.route()
         try:
             payload = self.read_json()
+            if path == "/api/v1/admin/login":
+                password = payload.get("password")
+                if not isinstance(password, str):
+                    return self.send_json(401, {"error": "invalid password"})
+                with connect() as db:
+                    row = db.execute(
+                        "SELECT value FROM app_settings WHERE key = 'admin_password'"
+                    ).fetchone()
+                if row is None:
+                    return self.send_json(500, {"error": "admin password is not configured"})
+                if password != row["value"]:
+                    return self.send_json(401, {"error": "invalid password"})
+                return self.send_json(200, {"admin": True})
+
             if path == "/api/v1/user/custom-markers":
                 marker = validate_marker(payload)
                 now = utc_now()
@@ -343,6 +388,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if not isinstance(important_values, list):
                     raise ValueError("important must be an array")
                 important = [str(value) for value in important_values]
+                has_hidden = "hidden" in payload
+                hidden_values = payload.get("hidden", [])
+                if has_hidden and not isinstance(hidden_values, list):
+                    raise ValueError("hidden must be an array")
+                hidden = [str(value) for value in hidden_values]
                 custom_values = payload.get("custom", [])
                 if not isinstance(custom_values, list) or not all(isinstance(value, dict) for value in custom_values):
                     raise ValueError("custom must be an array of marker objects")
@@ -360,12 +410,38 @@ class ApiHandler(BaseHTTPRequestHandler):
                     overrides = []
                 now = utc_now()
                 with connect() as db:
-                    db.execute("DELETE FROM marked_locations WHERE map_id = ?", (map_id,))
+                    if has_hidden:
+                        statuses = {}
+                        for location_id in important:
+                            statuses.setdefault(location_id, [0, 0])[0] = 1
+                        for location_id in hidden:
+                            statuses.setdefault(location_id, [0, 0])[1] = 1
+                        db.execute("DELETE FROM marked_locations WHERE map_id = ?", (map_id,))
+                        db.executemany(
+                            """INSERT INTO marked_locations (map_id, location_id, important, hidden, updated_at)
+                               VALUES (?, ?, ?, ?, ?)""",
+                            [
+                                (map_id, location_id, flags[0], flags[1], now)
+                                for location_id, flags in statuses.items()
+                            ],
+                        )
+                    else:
+                        db.execute(
+                            "UPDATE marked_locations SET important = 0, updated_at = ? WHERE map_id = ?",
+                            (now, map_id),
+                        )
+                        db.execute(
+                            "DELETE FROM marked_locations WHERE map_id = ? AND important = 0 AND hidden = 0",
+                            (map_id,),
+                        )
+                        db.executemany(
+                            """INSERT INTO marked_locations (map_id, location_id, important, hidden, updated_at)
+                               VALUES (?, ?, 1, 0, ?)
+                               ON CONFLICT(map_id, location_id)
+                               DO UPDATE SET important = 1, updated_at = excluded.updated_at""",
+                            [(map_id, location_id, now) for location_id in important],
+                        )
                     db.execute("DELETE FROM custom_markers WHERE map_id = ?", (map_id,))
-                    db.executemany(
-                        "INSERT INTO marked_locations (map_id, location_id, important, updated_at) VALUES (?, ?, 1, ?)",
-                        [(map_id, location_id, now) for location_id in important],
-                    )
                     db.executemany(
                         """INSERT INTO custom_markers
                            (id, map_id, name, type_slug, latitude, longitude, notes, created_at, updated_at)
@@ -388,6 +464,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         )
                 return self.send_json(200, {
                     "important": len(important),
+                    "hidden": len(hidden) if has_hidden else None,
                     "customMarkers": len(markers),
                     "markerOverrides": len(overrides) if override_values is not None else None,
                 })
@@ -397,6 +474,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path, query = self.route()
+        hidden_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/hidden", path)
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
         override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
@@ -406,18 +484,50 @@ class ApiHandler(BaseHTTPRequestHandler):
             if location_match:
                 location_id = unquote(location_match.group(1))
                 with connect() as db:
-                    db.execute("DELETE FROM marked_locations WHERE map_id = ? AND location_id = ?", (map_id, location_id))
+                    db.execute(
+                        "UPDATE marked_locations SET important = 0, updated_at = ? WHERE map_id = ? AND location_id = ?",
+                        (utc_now(), map_id, location_id),
+                    )
+                    db.execute(
+                        "DELETE FROM marked_locations WHERE map_id = ? AND location_id = ? AND important = 0 AND hidden = 0",
+                        (map_id, location_id),
+                    )
                 return self.send_json(200, {"locationId": location_id, "important": False})
 
             if path == "/api/v1/user/locations":
                 with connect() as db:
-                    cursor = db.execute("DELETE FROM marked_locations WHERE map_id = ?", (map_id,))
+                    cursor = db.execute(
+                        "UPDATE marked_locations SET important = 0, updated_at = ? WHERE map_id = ? AND important = 1",
+                        (utc_now(), map_id),
+                    )
+                    db.execute(
+                        "DELETE FROM marked_locations WHERE map_id = ? AND important = 0 AND hidden = 0",
+                        (map_id,),
+                    )
                 return self.send_json(200, {"deleted": cursor.rowcount})
+
+            if hidden_match:
+                location_id = unquote(hidden_match.group(1))
+                with connect() as db:
+                    db.execute(
+                        "UPDATE marked_locations SET hidden = 0, updated_at = ? WHERE map_id = ? AND location_id = ?",
+                        (utc_now(), map_id, location_id),
+                    )
+                    db.execute(
+                        "DELETE FROM marked_locations WHERE map_id = ? AND location_id = ? AND important = 0 AND hidden = 0",
+                        (map_id, location_id),
+                    )
+                return self.send_json(200, {"locationId": location_id, "hidden": False})
 
             if marker_match:
                 marker_id = unquote(marker_match.group(1))
                 with connect() as db:
                     cursor = db.execute("DELETE FROM custom_markers WHERE map_id = ? AND id = ?", (map_id, marker_id))
+                    if cursor.rowcount:
+                        db.execute(
+                            "DELETE FROM marked_locations WHERE map_id = ? AND location_id = ?",
+                            (map_id, marker_id),
+                        )
                 if cursor.rowcount == 0:
                     return self.send_json(404, {"error": "custom marker not found"})
                 return self.send_json(200, {"id": marker_id, "deleted": True})

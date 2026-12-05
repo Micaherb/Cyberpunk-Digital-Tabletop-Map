@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#111318" />
   <title>Cyberpunk 2077 — Night City Map</title>
   <link rel="stylesheet" href="assets/vendor/leaflet/leaflet.css" />
-  <link rel="stylesheet" href="assets/css/styles.css?v=23" />
+  <link rel="stylesheet" href="assets/css/styles.css?v=29" />
 </head>
 <body>
   <div id="app">
@@ -22,7 +22,12 @@
           <span class="game-label">CYBERPUNK 2077</span>
           <h1>Night City Map</h1>
         </div>
-        <button id="closeSidebar" class="icon-btn mobile-only" aria-label="Filtreleri kapat">×</button>
+        <div class="sidebar-header-actions">
+          <button id="adminButton" class="admin-key-button" type="button" aria-label="Enable admin mode" aria-haspopup="dialog" aria-pressed="false" title="Admin mode">
+            <span class="admin-key-icon" aria-hidden="true"></span>
+          </button>
+          <button id="closeSidebar" class="icon-btn mobile-only" aria-label="Filtreleri kapat">×</button>
+        </div>
       </div>
 
       <label class="search-box">
@@ -36,7 +41,7 @@
           <button type="button" data-progress-filter="all" aria-pressed="false">All</button>
           <button type="button" class="active" data-progress-filter="highlight-important" aria-pressed="true">Highlight Important</button>
           <button type="button" data-progress-filter="important" aria-pressed="false">Only Important</button>
-          <button type="button" data-progress-filter="custom" aria-pressed="false">Only Custom</button>
+          <button id="hiddenFilterButton" type="button" data-progress-filter="hidden" aria-pressed="false" hidden>Show Hidden</button>
         </div>
       </section>
 
@@ -83,6 +88,7 @@
         <div class="detail-actions">
           <button id="importantButton" class="primary-button">Mark as important</button>
           <button id="editMarkerButton">Edit</button>
+          <button id="hiddenButton" class="danger-button">Hide</button>
           <button id="deleteCustomButton" class="danger-button" hidden>Delete</button>
         </div>
       </article>
@@ -102,9 +108,22 @@
     </form>
   </dialog>
 
+  <dialog id="adminDialog">
+    <form id="adminForm">
+      <div class="dialog-header"><div><span class="game-label">LOCAL ADMIN</span><h2>Admin mode</h2></div><button type="button" class="icon-btn" data-close="adminDialog">×</button></div>
+      <label>Admin password<input id="adminPassword" type="password" required autocomplete="current-password" /></label>
+      <p id="adminError" class="admin-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="adminDialog">Cancel</button>
+        <button id="disableAdminButton" type="button" class="danger-button" hidden>Disable admin mode</button>
+        <button id="adminSubmitButton" class="primary-button" type="submit">Enable admin mode</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="dataDialog">
     <div class="dialog-header"><div><span class="game-label">LOCAL DATA</span><h2>Import / Export</h2></div><button type="button" class="icon-btn" data-close="dataDialog">×</button></div>
-    <p>Importance marks, custom markers, and default marker overrides are stored in the local SQLite database.</p>
+    <p>Importance marks, hidden markers, custom markers, and default marker overrides are stored in the local SQLite database.</p>
     <div class="data-actions">
       <button id="exportButton" class="primary-button">Export JSON</button>
       <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json" /></label>
@@ -114,6 +133,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=36"></script>
+  <script src="assets/js/app.js?v=42"></script>
 </body>
 </html>
