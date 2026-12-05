@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Download and regenerate the bundled Night City map data.
+"""Download Night City map metadata and insert new locations into SQLite.
 
 The updater is intentionally dependency-free. It downloads MapGenie's public
-Night City page and map-data response, normalizes them, and atomically updates
-the deterministic JSON files consumed by the frontend.
+Night City page and map-data response, normalizes them, and preserves immutable
+map structure in JSON while storing locations in SQLite.
 """
 
 from __future__ import annotations
@@ -11,12 +11,20 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import re
+import sqlite3
 import sys
 from collections import Counter
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from service.location_store import create_locations_table, insert_default_locations
 
 
 MAP_ID = 115
@@ -117,7 +125,7 @@ def rewrite_mapgenie_location_links(description: str) -> str:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download and update the bundled Night City marker and detail data."
+        description="Download Night City data and insert new locations into SQLite."
     )
     parser.add_argument(
         "--page-url",
@@ -139,12 +147,22 @@ def parse_args() -> argparse.Namespace:
         "--project-root",
         type=Path,
         default=Path(__file__).resolve().parents[1],
-        help="Project root containing assets/data (default: inferred from this script)",
+        help="Project root containing map structure data (default: inferred from this script)",
+    )
+    parser.add_argument(
+        "--database-path",
+        type=Path,
+        help="SQLite database to receive new location rows",
+    )
+    parser.add_argument(
+        "--database-only",
+        action="store_true",
+        help="Insert new location rows without writing map assets",
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Validate and print a summary without writing files",
+        help="Validate and print a summary without writing assets or database rows",
     )
     return parser.parse_args()
 
@@ -618,8 +636,7 @@ def build_output(
         "descriptions": sum(bool(detail["description"].strip()) for detail in details.values()),
         "linkedDescriptions": sum(bool(detail["linkedLocationIds"]) for detail in details.values()),
         "mediaLocations": sum(bool(detail["media"]) for detail in details.values()),
-        "newLocations": len(set(marker["slug"] for marker in markers) - set(existing_by_slug)),
-        "removedLocations": len(set(existing_by_slug) - set(marker["slug"] for marker in markers)),
+        "newLocations": len(markers),
     }
     sprite = {
         "url": sprite_url,
@@ -629,6 +646,36 @@ def build_output(
         "cssHeight": sprite_css_height,
     }
     return output, details, summary, sprite
+
+
+def generate_data(
+    project_root: Path,
+    *,
+    page_url: str = MAP_PAGE_URL,
+    data_url: str = MAP_DATA_URL,
+    timeout: float = 30.0,
+):
+    map_path = project_root / "assets" / "data" / "map-data.json"
+    with map_path.open("r", encoding="utf-8") as handle:
+        current = json.load(handle)
+    page_html = fetch_text(page_url, accept="text/html,application/xhtml+xml", timeout=timeout)
+    api_payload = json.loads(fetch_text(data_url, accept="application/json", timeout=timeout))
+    game_data = extract_js_json(page_html, "window.game = ")
+    icon_manifest_url = game_data.get("config", {}).get("icon_manifest_url")
+    icon_manifest = None
+    if isinstance(icon_manifest_url, str) and icon_manifest_url:
+        icon_manifest = json.loads(
+            fetch_text(icon_manifest_url, accept="application/json", timeout=timeout)
+        )
+    output, details, summary, sprite = build_output(
+        api_payload,
+        page_html,
+        current,
+        page_url=page_url,
+        data_url=data_url,
+        icon_manifest=icon_manifest,
+    )
+    return current, output, details, summary, sprite
 
 
 def write_json(path: Path, value: object) -> None:
@@ -651,53 +698,65 @@ def main() -> int:
     args = parse_args()
     project_root = args.project_root.resolve()
     map_path = project_root / "assets" / "data" / "map-data.json"
-    details_path = project_root / "assets" / "data" / "location-details.json"
     sprite_path = project_root / "assets" / "images" / "markers@2x.png"
+    database_path = args.database_path or Path(
+        os.environ.get("DATABASE_PATH", str(project_root / "data" / "night-city.db"))
+    )
     try:
-        with map_path.open("r", encoding="utf-8") as handle:
-            current = json.load(handle)
-        if details_path.exists():
-            with details_path.open("r", encoding="utf-8") as handle:
-                current_details = json.load(handle)
-        else:
-            current_details = {}
-
-        page_html = fetch_text(args.page_url, accept="text/html,application/xhtml+xml", timeout=args.timeout)
-        api_text = fetch_text(args.data_url, accept="application/json", timeout=args.timeout)
-        api_payload = json.loads(api_text)
-        game_data = extract_js_json(page_html, "window.game = ")
-        icon_manifest_url = game_data.get("config", {}).get("icon_manifest_url")
-        icon_manifest = None
-        if isinstance(icon_manifest_url, str) and icon_manifest_url:
-            icon_manifest = json.loads(
-                fetch_text(icon_manifest_url, accept="application/json", timeout=args.timeout)
-            )
-        output, details, summary, sprite = build_output(
-            api_payload,
-            page_html,
-            current,
+        current, output, details, summary, sprite = generate_data(
+            project_root,
             page_url=args.page_url,
             data_url=args.data_url,
-            icon_manifest=icon_manifest,
+            timeout=args.timeout,
         )
-        sprite_payload = fetch_binary(sprite["url"], accept="image/png", timeout=args.timeout)
-        actual_sprite_size = png_dimensions(sprite_payload)
-        expected_sprite_size = (sprite["width"], sprite["height"])
-        if actual_sprite_size != expected_sprite_size:
-            raise ValueError(
-                f"Marker sprite is {actual_sprite_size[0]}x{actual_sprite_size[1]}, "
-                f"expected {expected_sprite_size[0]}x{expected_sprite_size[1]}"
+        map_structure = {key: value for key, value in output.items() if key != "markers"}
+        map_changed = map_structure != current
+        sprite_payload = None
+        sprite_changed = False
+        if not args.database_only:
+            sprite_payload = fetch_binary(sprite["url"], accept="image/png", timeout=args.timeout)
+            actual_sprite_size = png_dimensions(sprite_payload)
+            expected_sprite_size = (sprite["width"], sprite["height"])
+            if actual_sprite_size != expected_sprite_size:
+                raise ValueError(
+                    f"Marker sprite is {actual_sprite_size[0]}x{actual_sprite_size[1]}, "
+                    f"expected {expected_sprite_size[0]}x{expected_sprite_size[1]}"
+                )
+            sprite_changed = not sprite_path.exists() or sprite_path.read_bytes() != sprite_payload
+
+        if args.check:
+            existing_ids = set()
+            if database_path.exists():
+                with sqlite3.connect(database_path) as db:
+                    table = db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'locations'"
+                    ).fetchone()
+                    if table:
+                        existing_ids = {
+                            str(row[0])
+                            for row in db.execute(
+                                "SELECT id FROM locations WHERE map_id = ?",
+                                (MAP_ID,),
+                            )
+                        }
+            summary["newLocations"] = sum(
+                str(marker["id"]) not in existing_ids for marker in output["markers"]
             )
-        map_changed = output != current
-        details_changed = details != current_details
-        sprite_changed = not sprite_path.exists() or sprite_path.read_bytes() != sprite_payload
-        if not args.check:
-            if map_changed:
-                write_json(map_path, output)
-            if details_changed:
-                write_json(details_path, details)
-            if sprite_changed:
-                write_binary(sprite_path, sprite_payload)
+        else:
+            database_path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(database_path) as db:
+                create_locations_table(db)
+                summary["newLocations"] = insert_default_locations(
+                    db,
+                    output["markers"],
+                    details,
+                    MAP_ID,
+                )
+            if not args.database_only:
+                if map_changed:
+                    write_json(map_path, map_structure)
+                if sprite_changed and sprite_payload is not None:
+                    write_binary(sprite_path, sprite_payload)
         mode = "Checked" if args.check else "Updated"
         print(f"{mode} Night City data")
         print(f"  page: {args.page_url}")
@@ -705,16 +764,17 @@ def main() -> int:
         for key, value in summary.items():
             print(f"  {key}: {value}")
         print(f"  mapDataChanged: {str(map_changed).lower()}")
-        print(f"  locationDetailsChanged: {str(details_changed).lower()}")
         print(f"  markerSprite: {sprite['url']}")
         print(f"  markerSpriteSize: {sprite['width']}x{sprite['height']}")
         print(f"  markerSpriteChanged: {str(sprite_changed).lower()}")
+        print(f"  database: {database_path}")
+        print(f"  databaseOnly: {str(args.database_only).lower()}")
         if args.check:
-            print("  no files written (--check)")
-        elif not map_changed and not details_changed and not sprite_changed:
-            print("  no files written (already up to date)")
+            print("  no files or database rows written (--check)")
+        elif args.database_only or not map_changed and not sprite_changed:
+            print("  map assets not written (database-only)" if args.database_only else "  map assets already up to date")
         return 0
-    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+    except (OSError, ValueError, KeyError, json.JSONDecodeError, sqlite3.Error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

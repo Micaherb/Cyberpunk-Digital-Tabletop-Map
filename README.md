@@ -45,11 +45,11 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Sidebar category filter selections are stored per browser; marker hide/unhide overrides are shared through SQLite
 - Unlimited important-location tracking with `!` badges on important pins
 - Mark Jobs & Activities pins complete independently of importance; completed pins show a checkmark and remain full opacity. Completion state is stored in SQLite.
-- Jobs & Activities and Fixer pins are hidden by default; admin hide/unhide overrides are saved per pin in SQLite and take precedence over JSON defaults
-- Edit notes on default markers; editing their names/categories and resetting edits require admin mode, while source coordinates and regions stay fixed
+- Jobs & Activities and Fixer pins are hidden by default; each location's metadata and mutable state are stored together in SQLite
+- Edit notes on default markers; editing their names/categories requires admin mode, while source coordinates and regions stay fixed
 - Add, edit, and delete custom markers that use their selected category's icon and filters
 - Admin-only import/export of importance and completion states, hidden markers, custom markers, and default marker overrides as JSON
-- Admin-only Reset to Defaults clears SQLite user data while preserving the admin password and restores the currently bundled map defaults
+- Admin-only Reset to Defaults reruns the updater, replacing location rows with current upstream defaults while preserving the admin password
 - Persistent SQLite storage instead of browser sessions
 - Single-user setup with a lightweight admin mode to help prevent accidental changes
 - Self-hosted with Docker Compose, Traefik, and Nginx
@@ -159,9 +159,9 @@ docker compose up --build -d
 
 The existing SQLite volume will be reused.
 
-### Refresh the bundled map data
+### Update map metadata and locations
 
-The dependency-free updater downloads the public Night City page and map-data response directly from MapGenie. No browser export, HAR file, cookies, or account credentials are needed.
+The dependency-free updater downloads the public Night City page and map-data response directly from MapGenie. No browser export, HAR file, cookies, or account credentials are needed. The immutable map structure remains in JSON; all locations and their metadata are stored in the SQLite `locations` table.
 
 Validate the current upstream data without changing any files:
 
@@ -169,11 +169,13 @@ Validate the current upstream data without changing any files:
 python3 tools/update_mapgenie_data.py --check
 ```
 
-Regenerate the bundled files:
+Append any newly discovered locations to the local database without overwriting existing rows:
 
 ```bash
 python3 tools/update_mapgenie_data.py
 ```
+
+On first startup, the service fetches upstream data to seed an empty `locations` table. Later startups use the existing rows without contacting the updater; pressing **Reset to Defaults** clears location rows and fetches fresh defaults.
 
 If Python is not installed on the host, use the project's API image:
 
@@ -195,7 +197,7 @@ and location data from:
 https://mapgenie.io/api/v1/maps/115/data
 ```
 
-It deterministically regenerates `assets/data/map-data.json`, `assets/data/location-details.json`, and the local marker sprite in `assets/images/markers@2x.png`. This includes map settings, region geometry and styling, categories, sprite positions and dimensions, markers and their default visibility, descriptions, related-location links, tags, and media metadata. Jobs & Activities and Fixer markers are hidden by default; per-pin SQLite visibility rows override those JSON defaults. Premium categories are excluded, invalid or inconsistent responses fail before replacing existing data, and unchanged output is not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
+The updater inserts new location rows, including descriptions, related-location links, tags, media, and default visibility, without changing existing rows. It retains immutable map settings, region geometry and styling, categories, and sprite metadata in `assets/data/map-data.json`; the marker sprite remains in `assets/images/markers@2x.png`. Jobs & Activities and Fixer locations are inserted hidden by default. Premium categories are excluded, invalid or inconsistent responses fail before any data is written, and unchanged map assets are not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
 
 The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment, including Mobile Camp; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I), Nomad Camp, and the Landmark-category Red Dirt Bar marker are excluded. Aldecaldo Camp Apartment (II) is renamed Aldecaldo Camp; the Gun Vendor and Hutch Spindler retain their source coordinates. The Food Vendor in region `4807` at `(0.6802951, -0.7480472)` is renamed Red Dirt Bar. Default descriptions are omitted from Locations and Services except for Fixers; media and tags are preserved. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
 
@@ -208,12 +210,12 @@ Use `[Rite of Passage](nc:605284)` to link to a built-in marker by its numeric s
 | Component | Purpose |
 | --- | --- |
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
-| Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
+| Nginx | Serves the frontend and immutable map structure; proxies location and state APIs on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores importance and completion states, per-pin visibility overrides, custom markers, and default marker overrides |
+| SQLite | Stores built-in and custom locations, metadata, importance, visibility, completion, and edit state in one `locations` table |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
-In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.
+In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, database-backed location API, immutable map structure, and marker sprite are served locally.
 
 The standard and Evening backgrounds use MapGenie tiles. The Morning view uses Piggyback/CD PROJEKT RED WebP tiles adapted to the existing marker coordinate system and routed through Nginx with long-lived browser caching. All markers, districts, filters, popups, and progress data remain on the same application map when switching views. Loading any background layer requires internet access to its upstream tile service.
 
@@ -244,6 +246,7 @@ POST   /api/v1/admin/reset
 The importance-marking routes follow the same basic shape used by the original map:
 
 ```text
+GET    /api/v1/locations?mapId=115
 GET    /api/v1/user/map-data/115
 PUT    /api/v1/user/locations/:locationId
 DELETE /api/v1/user/locations/:locationId
@@ -252,7 +255,7 @@ PUT    /api/v1/user/locations/:locationId/hidden
 DELETE /api/v1/user/locations/:locationId/hidden
 ```
 
-The bundled marker JSON provides `defaultHidden` values. Importance-mark requests include that default when first creating a database row, so marking a default-hidden pin important does not accidentally reveal it. The map-data response includes a `hiddenOverrides` object for database rows; a stored `false` is an explicit unhide and overrides a JSON `true`. Category filter checkboxes remain browser-local.
+The locations API returns marker metadata and state from SQLite. Importance, visibility, completion, and edits update the same row; category filter checkboxes remain browser-local.
 
 Custom marker and backup routes:
 
@@ -269,11 +272,11 @@ Example:
 ```bash
 curl -X PUT http://localhost:8081/api/v1/user/locations/605347 \
   -H "Content-Type: application/json" \
-  -d '{"mapId":115}'
+  -d '{"mapId":115,"defaultHidden":false}'
 ```
 
 ## Data and trademarks
 
 This is an unofficial, fan-made project intended for personal use. It is not affiliated with or endorsed by CD PROJEKT RED, IGN, or MapGenie. Cyberpunk 2077 and related names and marks belong to their respective owners.
 
-The bundled marker dataset was derived from information publicly available through the referenced interactive map. Do not use this project to access restricted or paid content.
+The location dataset is generated from information publicly available through the referenced interactive map. Do not use this project to access restricted or paid content.

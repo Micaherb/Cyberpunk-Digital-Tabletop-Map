@@ -140,8 +140,6 @@
     $("#customType").disabled = isDefault && !adminMode;
     $("#customNotes").readOnly = false;
     $("#markerSaveButton").hidden = false;
-    $("#resetMarkerButton").hidden = !defaultSlug || !adminMode;
-    $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(defaultSlug);
     refreshMap();
   }
 
@@ -996,8 +994,6 @@
       ? locationDetails[String(item.slug)]?.description || ""
       : item?.notes || "";
     $("#markerSaveButton").hidden = false;
-    $("#resetMarkerButton").hidden = !isDefault || !adminMode;
-    $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(String(item.slug));
     $("#markerSaveButton").textContent = isDefault ? "Save changes" : "Save marker";
     $("#markerDialog").showModal();
     setTimeout(() => $("#customName").focus(), 0);
@@ -1051,29 +1047,6 @@
       showToast(error.message);
     } finally {
       submit.disabled = false;
-    }
-  }
-
-  async function resetMarkerOverride() {
-    if (!adminMode) return;
-    const locationId = $("#defaultSlug").value;
-    const marker = baseMarkers.get(locationId);
-    if (!locationId || !marker) return;
-    const button = $("#resetMarkerButton");
-    button.disabled = true;
-    try {
-      await apiFetch(`/api/v1/user/marker-overrides/${encodeURIComponent(locationId)}?mapId=${MAP_ID}`, { method: "DELETE" });
-      markerOverrides.delete(locationId);
-      applyMarkerOverrides();
-      activeTypes.add(marker.type);
-      savePreferences();
-      $("#markerDialog").close();
-      refreshEntries(); renderFilters(); renderMarkers(); openDetails(marker.id);
-      showToast("Marker reset to default");
-    } catch (error) {
-      showToast(error.message);
-    } finally {
-      button.disabled = !markerOverrides.has(locationId);
     }
   }
 
@@ -1265,7 +1238,6 @@
     $("#editMarkerButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
     $("#deleteCustomButton").addEventListener("click", deleteCustom);
     $("#markerForm").addEventListener("submit", saveMarker);
-    $("#resetMarkerButton").addEventListener("click", resetMarkerOverride);
     $("#dataButton").addEventListener("click", () => {
       if (adminMode) $("#dataDialog").showModal();
     });
@@ -1276,22 +1248,13 @@
         showToast("Enable admin mode to reset data");
         return;
       }
-      if (!confirm("Reset all map data to the bundled defaults? This clears importance and completion marks, visibility changes, custom markers, and marker edits. Your admin password will be kept.")) return;
+      if (!confirm("Reset all map data to current upstream defaults? This clears importance and completion marks, visibility changes, custom markers, and marker edits. Your admin password will be kept.")) return;
       const button = $("#resetDefaultsButton");
       button.disabled = true;
       try {
         await apiFetch("/api/v1/admin/reset", { method: "POST", body: JSON.stringify({}) });
         localStorage.removeItem(LEGACY_STORAGE_KEY);
-        applyMapState({});
-        state.custom = [];
-        markerOverrides = new Map();
-        applyMarkerOverrides();
-        state.progressFilter = "highlight-important";
-        savePreferences();
-        closeDetails();
-        refreshMap();
-        $("#dataDialog").close();
-        showToast("Restored bundled defaults; admin password kept");
+        window.location.reload();
       } catch (error) {
         showToast(error.message);
       } finally {
@@ -1306,18 +1269,19 @@
 
   async function initialize() {
     try {
-      const [mapFile, detailsFile, mapState, customState, overrideState] = await Promise.all([
-        fetch("assets/data/map-data.json?v=15").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
-        fetch("assets/data/location-details.json?v=5").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
+      const [mapFile, locationsState, mapState, customState, overrideState] = await Promise.all([
+        fetch("assets/data/map-data.json?v=16").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
+        apiFetch(`/api/v1/locations?mapId=${MAP_ID}`),
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
         apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
       ]);
       data = mapFile;
+      data.markers = (locationsState.locations || []).filter(location => !location.custom);
       applyMarkerSpriteMetadata();
-      locationDetails = detailsFile;
+      locationDetails = Object.fromEntries(data.markers.map(marker => [String(marker.slug), marker]));
       baseMarkers = new Map(data.markers.map(marker => [String(marker.slug), marker]));
-      baseLocationDetails = detailsFile;
+      baseLocationDetails = locationDetails;
       applyMapState(mapState);
       state.custom = customState.markers || [];
 

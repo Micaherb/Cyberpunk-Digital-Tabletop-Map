@@ -45,7 +45,9 @@ services:
       - "traefik.http.services.night-city.loadbalancer.server.port=80"
 
   night-city-api:
-    build: ./service
+    build:
+      context: .
+      dockerfile: service/Dockerfile
     container_name: night-city-api
     restart: unless-stopped
     environment:

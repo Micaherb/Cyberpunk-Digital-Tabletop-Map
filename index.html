@@ -106,7 +106,7 @@
       <label>Category<select id="customType" required></select></label>
       <div class="coordinates-row"><label>Latitude<input id="customLat" type="number" step="any" required /></label><label>Longitude<input id="customLng" type="number" step="any" required /></label></div>
       <label><span id="markerNotesLabel">Notes</span><textarea id="customNotes" rows="3" maxlength="10000"></textarea></label>
-      <div class="dialog-actions"><button type="button" data-close="markerDialog">Cancel</button><button id="resetMarkerButton" type="button" class="danger-button" hidden>Reset to default</button><button id="markerSaveButton" class="primary-button" type="submit">Save marker</button></div>
+      <div class="dialog-actions"><button type="button" data-close="markerDialog">Cancel</button><button id="markerSaveButton" class="primary-button" type="submit">Save marker</button></div>
     </form>
   </dialog>
 
@@ -128,7 +128,7 @@
 
   <dialog id="dataDialog">
     <div class="dialog-header"><div><span class="game-label">LOCAL DATA</span><h2>Import / Export</h2></div><button type="button" class="icon-btn" data-close="dataDialog">×</button></div>
-    <p>Importance marks, completed Jobs &amp; Activities, hidden markers, custom markers, and default marker overrides are stored in the local SQLite database.</p>
+    <p>Built-in and custom locations, their metadata, and importance, completion, visibility, and edit state are stored in the local SQLite database.</p>
     <div class="data-actions">
       <button id="exportButton" class="primary-button">Export JSON</button>
       <label class="file-button">Import JSON<input id="importInput" type="file" accept="application/json" /></label>
@@ -138,6 +138,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="assets/vendor/leaflet/leaflet.js"></script>
-  <script src="assets/js/app.js?v=52"></script>
+  <script src="assets/js/app.js?v=53"></script>
 </body>
 </html>
