@@ -2,7 +2,7 @@
 
 A self-hosted interactive map for Cyberpunk 2077 collectors who want to track everything they discover across Night City without a subscription or an arbitrary found-item limit.
 
-The application includes 2,746 locations across 52 marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent found status, custom markers, and JSON backup/restore.
+The application includes 720 locations across 17 populated marker types, rich location descriptions with cross-map navigation, category filters, text search, three switchable map views, persistent found status, custom markers, and JSON backup/restore.
 
 > [!IMPORTANT]
 > ### A note to the developers at MapGenie and IGN
@@ -39,7 +39,10 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 
 - Three switchable basemaps: the standard map, an Evening satellite view, and a brighter Morning satellite view
 - Zoom-aware region and district boundaries with map labels
-- 2,746 built-in locations organized into 52 marker types
+- 720 built-in locations across 17 populated marker types; Collectibles, Shards, Other, Autofixer Terminal, Drop Point, Airdrop, and Main Job markers are excluded
+- The Black Market Vendor location is included under Weapon Shop
+- Cyberjunkie, Cyberpsycho Sighting, and Increased Criminal Activity are included under NCPD Scanner Alert
+- Vehicle Contract and Side Job markers are included under Gig; empty Main Job Objective and Point of Interest categories remain available
 - Rich location descriptions and clickable links between related locations
 - Inline collected/missing status and one-click progress controls for related loot
 - Search, category, and progress filters with All, Found-only, Missing-only, and Cleanup views
@@ -187,6 +190,8 @@ https://mapgenie.io/api/v1/maps/115/data
 ```
 
 It deterministically regenerates `assets/data/map-data.json`, `assets/data/location-details.json`, and the local marker sprite in `assets/images/markers@2x.png`. This includes map settings, region geometry and styling, categories, sprite positions and dimensions, markers, descriptions, related-location links, tags, and media metadata. Premium categories are excluded, invalid or inconsistent responses fail before replacing existing data, and unchanged output is not rewritten. The default source URLs are declared at the top of the script and can also be overridden with `--page-url` and `--data-url`.
+
+The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I) and Red Dirt Bar are excluded. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
 
 ## Architecture
 

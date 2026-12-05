@@ -26,6 +26,60 @@ MAP_PAGE_URL = f"https://mapgenie.io/{GAME_SLUG}/maps/{MAP_SLUG}"
 MAP_DATA_URL = f"https://mapgenie.io/api/v1/maps/{MAP_ID}/data"
 LOCATION_LINK_RE = re.compile(r"[?&]locationIds?=(\d+)")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+EXCLUDED_GROUP_TITLES = {"Collectibles", "Shards", "Other"}
+EXCLUDED_MARKER_CATEGORY_SLUGS = {"2092", "2091", "1734", "1729"}
+HIDDEN_CATEGORY_SLUGS = {"2092", "2091", "2081", "1737", "1741", "27968", "1736", "1729"}
+LOCAL_CATEGORY_REASSIGNMENTS = {
+    "2081": "1745",
+    "1737": "1738",
+    "1741": "1738",
+    "27968": "1738",
+    "1736": "1739",
+    "1735": "1739",
+}
+LOCAL_CATEGORY_RENAMES = {
+    "1724": "Landmark",
+    "1734": "Main Job Objective",
+    "1735": "Point of Interest",
+    "1738": "NCPD Scanner Alert",
+}
+LOCAL_CATEGORY_ICON_OFFSETS = {"1724": (99, 332)}
+LOCAL_EXCLUDED_MARKERS = {
+    "605662": ("1724", "Northside Apartment"),
+    "606157": ("1724", "Riot"),
+    "605249": ("1724", "Afterlife"),
+    "926229": ("1724", "Japantown Apartment"),
+    "605021": ("1732", "Apartment"),
+    "931790": ("1724", "Nomad Camp"),
+    "926604": ("1724", "Mobile Camp"),
+    "926521": ("1724", "Trailer Park"),
+    "926228": ("1724", "Corpo Plaza Apartment"),
+    "926167": ("1724", "Glen Apartment"),
+    "931631": ("1732", "Aldecaldo Camp Apartment (I)"),
+    "927315": ("1724", "Red Dirt Bar"),
+}
+LOCAL_MARKER_CATEGORY_REASSIGNMENTS: dict[str, tuple[str, str]] = {
+    "605036": ("1724", "1732"),
+    "926140": ("1724", "1732"),
+    "605717": ("1724", "1732"),
+    "927771": ("1724", "1732"),
+    "926529": ("1724", "1732"),
+    "927775": ("1724", "1732"),
+    "927786": ("1724", "1732"),
+    "927796": ("1724", "1732"),
+    "927800": ("1724", "1732"),
+    "926164": ("1724", "1732"),
+    "927112": ("1724", "1732"),
+    "927546": ("1724", "1732"),
+    "927530": ("1724", "1732"),
+    "942881": ("1724", "1732"),
+    "927500": ("1724", "1732"),
+    "927733": ("1724", "1732"),
+    "927483": ("1724", "1747"),
+    "927126": ("1724", "1747"),
+    "927294": ("1724", "1728"),
+}
+LOCAL_MARKER_RENAMES = {"933104": ("Judy's Apartment", "Kabuki Apartment")}
 REQUEST_HEADERS = {
     "Accept-Encoding": "identity",
     "Accept-Language": "en-US,en;q=0.9",
@@ -322,6 +376,40 @@ def build_output(
     if not isinstance(tile_sets, list) or not tile_sets:
         raise ValueError("Map page contains no tile sets")
 
+    excluded_category_ids = {
+        str(category["id"])
+        for group in groups
+        if group.get("title") in EXCLUDED_GROUP_TITLES
+        for category in group.get("categories", [])
+    }
+    excluded_category_ids.update(EXCLUDED_MARKER_CATEGORY_SLUGS)
+    included_locations = []
+    for location in locations:
+        location_id = str(location.get("id"))
+        source_category_id = str(location.get("category_id"))
+        if source_category_id in excluded_category_ids:
+            continue
+        excluded_marker = LOCAL_EXCLUDED_MARKERS.get(location_id)
+        if excluded_marker:
+            expected_category_id, expected_name = excluded_marker
+            if source_category_id != expected_category_id or location.get("title") != expected_name:
+                raise ValueError(f"Local marker exclusion {location_id} no longer matches its source data")
+            continue
+        normalized_location = {**location, "_source_category_id": source_category_id}
+        marker_reassignment = LOCAL_MARKER_CATEGORY_REASSIGNMENTS.get(location_id)
+        if marker_reassignment:
+            expected_category_id, target_category_id = marker_reassignment
+            if source_category_id != expected_category_id:
+                raise ValueError(f"Local marker reassignment {location_id} no longer matches its source category")
+            normalized_location["category_id"] = target_category_id
+        else:
+            normalized_location["category_id"] = LOCAL_CATEGORY_REASSIGNMENTS.get(
+                source_category_id, source_category_id
+            )
+        included_locations.append(normalized_location)
+    locations = included_locations
+    groups = [group for group in groups if group.get("title") not in EXCLUDED_GROUP_TITLES]
+
     location_counts = Counter(str(location.get("category_id")) for location in locations)
     category_by_id: dict[str, dict] = {}
     types = []
@@ -330,6 +418,7 @@ def build_output(
             category
             for category in group.get("categories", [])
             if not category.get("premium")
+            and str(category["id"]) not in HIDDEN_CATEGORY_SLUGS
         ]
         child_slugs = [str(category["id"]) for category in categories]
         types.append(
@@ -346,15 +435,21 @@ def build_output(
         for category in categories:
             slug = str(category["id"])
             category_by_id[slug] = category
+            name = LOCAL_CATEGORY_RENAMES.get(slug, category["title"])
+            icon = scaled_icon(sprite_positions.get(slug))
+            if slug in LOCAL_CATEGORY_ICON_OFFSETS:
+                if icon is None:
+                    raise ValueError(f"Local category override {slug} has no sprite icon")
+                icon["offsetX"], icon["offsetY"] = LOCAL_CATEGORY_ICON_OFFSETS[slug]
             types.append(
                 {
                     "slug": slug,
-                    "name": category["title"],
+                    "name": name,
                     "parent": str(group["id"]),
                     "isParent": False,
                     "childTypes": [],
                     "count": location_counts[slug],
-                    "icon": scaled_icon(sprite_positions.get(slug)),
+                    "icon": icon,
                 }
             )
 
@@ -374,12 +469,19 @@ def build_output(
     for location in locations:
         slug = str(location["id"])
         type_slug = str(location["category_id"])
+        source_type_slug = str(location["_source_category_id"])
         category = category_by_id[type_slug]
         previous = existing_by_slug.get(slug, {})
+        marker_name = location["title"]
+        marker_rename = LOCAL_MARKER_RENAMES.get(slug)
+        if marker_rename:
+            expected_name, marker_name = marker_rename
+            if location["title"] != expected_name:
+                raise ValueError(f"Local marker rename {slug} no longer matches its source name")
         marker = {
-            "id": f"{GAME_SLUG}:{MAP_SLUG}:{slug}:{type_slug}",
+            "id": f"{GAME_SLUG}:{MAP_SLUG}:{slug}:{source_type_slug}",
             "slug": slug,
-            "name": location["title"],
+            "name": marker_name,
             "type": type_slug,
             "iconSlug": category.get("icon"),
             "lat": float(location["latitude"]),
