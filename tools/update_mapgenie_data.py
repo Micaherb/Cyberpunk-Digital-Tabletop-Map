@@ -25,6 +25,10 @@ GAME_SLUG = "cyberpunk-2077"
 MAP_PAGE_URL = f"https://mapgenie.io/{GAME_SLUG}/maps/{MAP_SLUG}"
 MAP_DATA_URL = f"https://mapgenie.io/api/v1/maps/{MAP_ID}/data"
 LOCATION_LINK_RE = re.compile(r"[?&]locationIds?=(\d+)")
+MAPGENIE_LOCATION_MARKDOWN_RE = re.compile(
+    r"\]\(https?://(?:www\.)?mapgenie\.io/[^)\s]*[?&]locationIds?=(\d+)[^)\s]*\)",
+    re.IGNORECASE,
+)
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 EXCLUDED_GROUP_TITLES = {"Collectibles", "Shards", "Other"}
 DEFAULT_DESCRIPTION_REMOVAL_GROUPS = {"Locations", "Services"}
@@ -111,6 +115,10 @@ REQUEST_HEADERS = {
         "Chrome/131.0.0.0 Safari/537.36"
     ),
 }
+
+
+def rewrite_mapgenie_location_links(description: str) -> str:
+    return MAPGENIE_LOCATION_MARKDOWN_RE.sub(r"](nc:\1)", description)
 
 
 def parse_args() -> argparse.Namespace:
@@ -580,6 +588,7 @@ def build_output(
         media = sanitize_media(location.get("media"))
         tags = location.get("tags") if isinstance(location.get("tags"), list) else []
         linked_ids = list(dict.fromkeys(LOCATION_LINK_RE.findall(description)))
+        description = rewrite_mapgenie_location_links(description)
         if description.strip() or media or tags:
             details[slug] = {
                 "description": description,

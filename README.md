@@ -198,6 +198,10 @@ It deterministically regenerates `assets/data/map-data.json`, `assets/data/locat
 
 The updater preserves local category overrides. MapGenie category `1724` is displayed as **Landmark** and uses the golden-pin sprite at offset `(99, 332)`. The Autofixer Terminal (`2092`), Drop Point (`1729`), Airdrop (`2091`), Main Job (`1734`), and selected Landmark markers are excluded. Black Market Vendor (`2081`) is merged into Weapon Shop (`1745`); Cyberjunkie (`1737`), Cyberpsycho Sighting (`1741`), and Increased Criminal Activity (`27968`) are merged into NCPD Scanner Alert (`1738`); Vehicle Contract (`1736`) and Side Job (`1735`) markers are merged into Gig (`1739`). Selected Landmark buildings, hotels, motels, camps, and apartments are reclassified as Apartment; Dogtown Apartment is already in that category. Piez and Embers are included under Food/Restaurant, and Dark Matter under Bar. Aldecaldo Camp Apartment (I) and the Landmark-category Red Dirt Bar marker are excluded. Aldecaldo Camp Apartment (II) is renamed Aldecaldo Camp, with the Nomad Camp Gun Vendor and Hutch Spindler offset to opposite sides by `0.00054` longitude and `0.00018` latitude. The Food Vendor in region `4807` at `(0.6802951, -0.7480472)` is renamed Red Dirt Bar. Default descriptions are omitted from Locations and Services except for Fixers; media and tags are preserved. The Apartment marker named `Apartment` is excluded, and Judy's Apartment is renamed Kabuki Apartment.
 
+### Local marker links
+
+Use `[Rite of Passage](nc:605284)` to link to a built-in marker by its numeric slug. Link to a generated custom marker with `[My custom gig](nc:c:custom:YOUR-UUID)`, replacing `custom:YOUR-UUID` after `nc:c:` with the marker's full `id` from a JSON backup. The updater converts MapGenie location links in bundled descriptions to the built-in format; other Markdown links are unchanged. Links to hidden markers are plain text for non-admins, while admins can still use them. Category and search filters do not affect link visibility.
+
 ## Architecture
 
 | Component | Purpose |

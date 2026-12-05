@@ -310,17 +310,50 @@
     return links;
   }
 
-  function relatedLocationIds(markdown = "") {
-    const ids = new Set();
+  function markerReferenceFromUrl(url) {
+    const defaultMatch = String(url).match(/^nc:(\d+)$/);
+    if (defaultMatch) return { kind: "default", id: defaultMatch[1] };
+    const customMatch = String(url).match(/^nc:c:(.+)$/);
+    if (customMatch) {
+      try {
+        return { kind: "custom", id: decodeURIComponent(customMatch[1]) };
+      } catch {
+        return null;
+      }
+    }
+    const legacyMatch = String(url).match(/[?&]locationIds?=(\d+)/);
+    return legacyMatch ? { kind: "default", id: legacyMatch[1] } : null;
+  }
+
+  function markerForReference(reference) {
+    if (!reference) return null;
+    if (reference.kind === "default") return entryBySlug.get(reference.id)?.item || null;
+    const item = entryById.get(reference.id)?.item;
+    return item?.custom ? item : null;
+  }
+
+  function canShowMarkerLink(item) {
+    return Boolean(item && (adminMode || item.custom || !hidden.has(progressKey(item))));
+  }
+
+  function relatedMarkerReferences(markdown = "") {
+    const references = new Map();
     for (const rawLine of String(markdown).replaceAll("\r", "").split("\n")) {
       const bullet = rawLine.match(/^\s*[-*]\s+(.+)$/);
       if (!bullet) continue;
       for (const link of markdownLinks(bullet[1])) {
-        const localMatch = link.url.match(/[?&]locationIds?=(\d+)/);
-        if (localMatch) ids.add(localMatch[1]);
+        const reference = markerReferenceFromUrl(link.url);
+        if (reference) references.set(`${reference.kind}:${reference.id}`, reference);
       }
     }
-    return [...ids];
+    return [...references.values()];
+  }
+
+  function hasHiddenJobActivityLink(line) {
+    return markdownLinks(line).some(link => {
+      const item = markerForReference(markerReferenceFromUrl(link.url));
+      return isJobActivityItem(item) && !canShowMarkerLink(item);
+    });
   }
 
   function isVisible(item, query) {
@@ -492,21 +525,23 @@
       html += renderTextMarkdown(value.slice(cursor, link.start));
       const label = escapeHtml(link.label);
       const labelAttribute = escapeAttribute(link.label);
-      const localMatch = link.url.match(/[?&]locationIds?=(\d+)/);
-      if (localMatch) {
-        const locationId = localMatch[1];
-        const relatedItem = entryBySlug.get(locationId)?.item;
-        if (locationControls && relatedItem) {
+      const reference = markerReferenceFromUrl(link.url);
+      if (reference) {
+        const relatedItem = markerForReference(reference);
+        if (!canShowMarkerLink(relatedItem)) {
+          html += label;
+        } else if (locationControls) {
           const isCollected = important.has(progressKey(relatedItem));
+          const markerUrl = escapeAttribute(link.url);
           html += `<span class="location-reference">
-            <button type="button" class="location-link location-link-card" data-location-id="${locationId}">${label}</button>
-            <button type="button" class="location-collected-toggle ${isCollected ? "is-collected" : ""}" data-collected-location-id="${locationId}" aria-pressed="${isCollected}" aria-label="${isCollected ? "Remove collected mark from" : "Mark as collected:"} ${labelAttribute}">
+            <button type="button" class="location-link location-link-card" data-marker-url="${markerUrl}">${label}</button>
+            <button type="button" class="location-collected-toggle ${isCollected ? "is-collected" : ""}" data-collected-marker-url="${markerUrl}" aria-pressed="${isCollected}" aria-label="${isCollected ? "Remove collected mark from" : "Mark as collected:"} ${labelAttribute}">
               <span class="location-collected-icon" aria-hidden="true">${isCollected ? "✓" : "○"}</span>
               <span>${isCollected ? "Collected" : "Missing"}</span>
             </button>
           </span>`;
         } else {
-          html += `<button type="button" class="location-link" data-location-id="${locationId}">${label}</button>`;
+          html += `<button type="button" class="location-link" data-marker-url="${escapeAttribute(link.url)}">${label}</button>`;
         }
       } else {
         try {
@@ -523,7 +558,7 @@
     return html + renderTextMarkdown(value.slice(cursor));
   }
 
-  function renderMarkdown(markdown = "") {
+  function renderMarkdown(markdown = "", { hideHiddenJobActivityLines = false } = {}) {
     const lines = String(markdown).replaceAll("\r", "").split("\n");
     const output = [];
     let paragraph = [];
@@ -539,6 +574,7 @@
       list = [];
     };
     for (const rawLine of lines) {
+      if (hideHiddenJobActivityLines && hasHiddenJobActivityLink(rawLine)) continue;
       const bullet = rawLine.match(/^\s*[-*]\s+(.+)$/);
       if (bullet) {
         flushParagraph();
@@ -558,9 +594,9 @@
 
   function renderRelatedSummary(description = "") {
     const summary = elements.details.querySelector("#detailRelatedSummary");
-    const relatedItems = relatedLocationIds(description)
-      .map(slug => entryBySlug.get(slug)?.item)
-      .filter(Boolean);
+    const relatedItems = relatedMarkerReferences(description)
+      .map(markerForReference)
+      .filter(canShowMarkerLink);
     if (!relatedItems.length) {
       summary.hidden = true;
       summary.innerHTML = "";
@@ -577,12 +613,13 @@
     return entryById.get(String(id))?.item;
   }
 
-  function focusLocation(locationId) {
-    const entry = entryBySlug.get(String(locationId));
-    if (!entry) {
-      showToast(`Location ${locationId} is not available in this map`);
+  function focusLocation(markerUrl) {
+    const item = markerForReference(markerReferenceFromUrl(markerUrl));
+    if (!item || !canShowMarkerLink(item)) {
+      showToast("That marker is not available");
       return;
     }
+    const entry = entryById.get(String(item.id));
 
     let filtersChanged = false;
     if (!activeTypes.has(entry.item.type)) {
@@ -645,10 +682,13 @@
     detailElement("#detailName").textContent = item.name;
     detailElement("#detailCoordinates").textContent = `${item.lat.toFixed(7)}, ${item.lng.toFixed(7)}`;
     detailElement("#detailRegion").textContent = item.regionId ?? "—";
+    detailElement("#detailPinId").textContent = item.id;
     const detail = item.custom ? null : locationDetails[String(item.slug)];
     const description = item.custom ? item.notes : detail?.description;
     const descriptionElement = detailElement("#detailDescription");
-    descriptionElement.innerHTML = renderMarkdown(description || "");
+    descriptionElement.innerHTML = renderMarkdown(description || "", {
+      hideHiddenJobActivityLines: type?.name === "Fixer"
+    });
     descriptionElement.hidden = !description?.trim();
     renderRelatedSummary(description || "");
     const isImportant = important.has(progressKey(item));
@@ -773,10 +813,10 @@
     }
   }
 
-  async function toggleRelatedCollected(locationId, button) {
-    const item = entryBySlug.get(String(locationId))?.item;
-    if (!item) {
-      showToast(`Location ${locationId} is not available in this map`);
+  async function toggleRelatedCollected(markerUrl, button) {
+    const item = markerForReference(markerReferenceFromUrl(markerUrl));
+    if (!item || !canShowMarkerLink(item)) {
+      showToast("That marker is not available");
       return;
     }
     const key = progressKey(item);
@@ -785,7 +825,7 @@
     try {
       await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}`, {
         method: wasCollected ? "DELETE" : "PUT",
-        body: JSON.stringify({ mapId: MAP_ID })
+        body: JSON.stringify({ mapId: MAP_ID, defaultHidden: item.defaultHidden === true })
       });
       if (wasCollected) important.delete(key); else important.add(key);
       button.classList.toggle("is-collected", !wasCollected);
@@ -1195,18 +1235,18 @@
     });
     $("#closeDetails").addEventListener("click", () => { focusRequest += 1; closeDetails(); });
     $("#detailDescription").addEventListener("click", event => {
-      const collectedToggle = event.target.closest("[data-collected-location-id]");
+      const collectedToggle = event.target.closest("[data-collected-marker-url]");
       if (collectedToggle) {
         event.preventDefault();
         event.stopPropagation();
-        toggleRelatedCollected(collectedToggle.dataset.collectedLocationId, collectedToggle);
+        toggleRelatedCollected(collectedToggle.dataset.collectedMarkerUrl, collectedToggle);
         return;
       }
-      const link = event.target.closest("[data-location-id]");
+      const link = event.target.closest("[data-marker-url]");
       if (!link) return;
       event.preventDefault();
       event.stopPropagation();
-      focusLocation(link.dataset.locationId);
+      focusLocation(link.dataset.markerUrl);
     });
     $("#importantButton").addEventListener("click", toggleImportant);
     $("#completeButton").addEventListener("click", toggleCompleted);
@@ -1236,7 +1276,7 @@
     try {
       const [mapFile, detailsFile, mapState, customState, overrideState] = await Promise.all([
         fetch("assets/data/map-data.json?v=12").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
-        fetch("assets/data/location-details.json?v=4").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
+        fetch("assets/data/location-details.json?v=5").then(response => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); }),
         apiFetch(`/api/v1/user/map-data/${MAP_ID}`),
         apiFetch(`/api/v1/user/custom-markers?mapId=${MAP_ID}`),
         apiFetch(`/api/v1/user/marker-overrides?mapId=${MAP_ID}`)
