@@ -27,6 +27,8 @@ MAP_DATA_URL = f"https://mapgenie.io/api/v1/maps/{MAP_ID}/data"
 LOCATION_LINK_RE = re.compile(r"[?&]locationIds?=(\d+)")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 EXCLUDED_GROUP_TITLES = {"Collectibles", "Shards", "Other"}
+DEFAULT_DESCRIPTION_REMOVAL_GROUPS = {"Locations", "Services"}
+DEFAULT_DESCRIPTION_REMOVAL_EXEMPT_CATEGORY_SLUGS = {"1740"}
 EXCLUDED_MARKER_CATEGORY_SLUGS = {"2092", "2091", "1734", "1729"}
 HIDDEN_CATEGORY_SLUGS = {"2092", "2091", "2081", "1737", "1741", "27968", "1736", "1729"}
 LOCAL_CATEGORY_REASSIGNMENTS = {
@@ -79,7 +81,24 @@ LOCAL_MARKER_CATEGORY_REASSIGNMENTS: dict[str, tuple[str, str]] = {
     "927126": ("1724", "1747"),
     "927294": ("1724", "1728"),
 }
-LOCAL_MARKER_RENAMES = {"933104": ("Judy's Apartment", "Kabuki Apartment")}
+LOCAL_MARKER_RENAMES = {
+    "933104": ("Judy's Apartment", "Kabuki Apartment"),
+    "927313": ("Food Vendor", "Red Dirt Bar"),
+    "933103": ("Aldecaldo Camp Apartment (II)", "Aldecaldo Camp"),
+}
+LOCAL_MARKER_RENAME_EXPECTATIONS = {
+    "927313": (4807, 0.6802951, -0.7480472),
+}
+LOCAL_MARKER_COORDINATE_ANCHOR_SLUG = "933103"
+LOCAL_MARKER_COORDINATE_EXPECTATIONS = {
+    "926608": ("Gun Vendor", 4813, 0.7106443, -0.5488864),
+    "926605": ("Hutch Spindler", 4813, 0.7100012, -0.5481656),
+}
+# Split the colocated Nomad Camp vendors to opposite sides of the camp.
+LOCAL_MARKER_COORDINATE_OFFSETS = {
+    "926608": (0.00018, 0.00054),
+    "926605": (-0.00018, -0.00054),
+}
 REQUEST_HEADERS = {
     "Accept-Encoding": "identity",
     "Accept-Language": "en-US,en;q=0.9",
@@ -410,6 +429,14 @@ def build_output(
     locations = included_locations
     groups = [group for group in groups if group.get("title") not in EXCLUDED_GROUP_TITLES]
 
+    descriptionless_category_ids = {
+        str(category["id"])
+        for group in groups
+        if group.get("title") in DEFAULT_DESCRIPTION_REMOVAL_GROUPS
+        for category in group.get("categories", [])
+        if str(category["id"]) not in DEFAULT_DESCRIPTION_REMOVAL_EXEMPT_CATEGORY_SLUGS
+    }
+
     location_counts = Counter(str(location.get("category_id")) for location in locations)
     category_by_id: dict[str, dict] = {}
     types = []
@@ -464,6 +491,12 @@ def build_output(
         for marker in current.get("markers", [])
         if marker.get("slug") is not None
     }
+    location_by_slug = {str(location["id"]): location for location in locations}
+    coordinate_anchor = location_by_slug.get(LOCAL_MARKER_COORDINATE_ANCHOR_SLUG)
+    if LOCAL_MARKER_COORDINATE_OFFSETS and coordinate_anchor is None:
+        raise ValueError(
+            f"Local coordinate override anchor {LOCAL_MARKER_COORDINATE_ANCHOR_SLUG} is missing"
+        )
     markers = []
     details = {}
     for location in locations:
@@ -478,14 +511,38 @@ def build_output(
             expected_name, marker_name = marker_rename
             if location["title"] != expected_name:
                 raise ValueError(f"Local marker rename {slug} no longer matches its source name")
+            expected_location = LOCAL_MARKER_RENAME_EXPECTATIONS.get(slug)
+            if expected_location:
+                expected_region, expected_lat, expected_lng = expected_location
+                if (
+                    str(location.get("region_id")) != str(expected_region)
+                    or round(float(location["latitude"]), 7) != expected_lat
+                    or round(float(location["longitude"]), 7) != expected_lng
+                ):
+                    raise ValueError(f"Local marker rename {slug} no longer matches its expected region/coordinates")
+        marker_lat = float(location["latitude"])
+        marker_lng = float(location["longitude"])
+        coordinate_expectation = LOCAL_MARKER_COORDINATE_EXPECTATIONS.get(slug)
+        if coordinate_expectation:
+            expected_name, expected_region, expected_lat, expected_lng = coordinate_expectation
+            if (
+                location["title"] != expected_name
+                or str(location.get("region_id")) != str(expected_region)
+                or round(marker_lat, 7) != expected_lat
+                or round(marker_lng, 7) != expected_lng
+            ):
+                raise ValueError(f"Local coordinate override {slug} no longer matches its source marker")
+            lat_offset, lng_offset = LOCAL_MARKER_COORDINATE_OFFSETS[slug]
+            marker_lat = float(coordinate_anchor["latitude"]) + lat_offset
+            marker_lng = float(coordinate_anchor["longitude"]) + lng_offset
         marker = {
             "id": f"{GAME_SLUG}:{MAP_SLUG}:{slug}:{source_type_slug}",
             "slug": slug,
             "name": marker_name,
             "type": type_slug,
             "iconSlug": category.get("icon"),
-            "lat": float(location["latitude"]),
-            "lng": float(location["longitude"]),
+            "lat": marker_lat,
+            "lng": marker_lng,
             "regionId": location.get("region_id"),
             "checklistTaskId": previous.get("checklistTaskId"),
             "wikiPage": previous.get("wikiPage"),
@@ -493,6 +550,8 @@ def build_output(
         markers.append(marker)
 
         description = location.get("description") or ""
+        if type_slug in descriptionless_category_ids:
+            description = ""
         media = sanitize_media(location.get("media"))
         tags = location.get("tags") if isinstance(location.get("tags"), list) else []
         linked_ids = list(dict.fromkeys(LOCATION_LINK_RE.findall(description)))

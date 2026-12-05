@@ -99,8 +99,8 @@
     const isDefault = Boolean(defaultSlug);
     $("#customName").readOnly = isDefault && !adminMode;
     $("#customType").disabled = isDefault && !adminMode;
-    $("#customNotes").readOnly = isDefault && !adminMode;
-    $("#markerSaveButton").hidden = isDefault && !adminMode;
+    $("#customNotes").readOnly = false;
+    $("#markerSaveButton").hidden = false;
     $("#resetMarkerButton").hidden = !defaultSlug || !adminMode;
     $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(defaultSlug);
     if (selectedId !== null) openDetails(selectedId);
@@ -855,11 +855,11 @@
     $("#customLng").readOnly = isDefault;
     $("#markerNotesLabel").textContent = "Notes";
     $("#customNotes").maxLength = isDefault ? 10000 : 500;
-    $("#customNotes").readOnly = isDefault && !adminMode;
+    $("#customNotes").readOnly = false;
     $("#customNotes").value = isDefault
       ? locationDetails[String(item.slug)]?.description || ""
       : item?.notes || "";
-    $("#markerSaveButton").hidden = isDefault && !adminMode;
+    $("#markerSaveButton").hidden = false;
     $("#resetMarkerButton").hidden = !isDefault || !adminMode;
     $("#resetMarkerButton").disabled = isDefault && !markerOverrides.has(String(item.slug));
     $("#markerSaveButton").textContent = isDefault ? "Save changes" : "Save marker";
@@ -884,9 +884,7 @@
             mapId: MAP_ID,
             name: adminMode ? $("#customName").value.trim() : currentMarker.name,
             type: adminMode ? $("#customType").value : currentMarker.type,
-            description: adminMode
-              ? $("#customNotes").value
-              : locationDetails[String(locationId)]?.description || ""
+            description: $("#customNotes").value
           })
         });
         markerOverrides.set(locationId, saved);
