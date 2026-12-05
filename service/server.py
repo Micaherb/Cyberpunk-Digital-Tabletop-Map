@@ -36,6 +36,7 @@ def initialize_database():
                 location_id TEXT NOT NULL,
                 important INTEGER NOT NULL DEFAULT 1 CHECK (important IN (0, 1)),
                 hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+                completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (map_id, location_id)
             );
@@ -87,6 +88,11 @@ def initialize_database():
         if "hidden" not in columns:
             db.execute(
                 "ALTER TABLE marked_locations ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1))"
+            )
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(marked_locations)")}
+        if "completed" not in columns:
+            db.execute(
+                "ALTER TABLE marked_locations ADD COLUMN completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1))"
             )
         override_columns = {row["name"] for row in db.execute("PRAGMA table_info(marker_overrides)")}
         if {"latitude", "longitude", "region_id"} & override_columns:
@@ -233,17 +239,20 @@ class ApiHandler(BaseHTTPRequestHandler):
             map_id = int(match.group(1))
             with connect() as db:
                 rows = db.execute(
-                    "SELECT location_id, important, hidden FROM marked_locations WHERE map_id = ?",
+                    "SELECT location_id, important, hidden, completed FROM marked_locations WHERE map_id = ?",
                     (map_id,),
                 ).fetchall()
             important = {row["location_id"]: True for row in rows if row["important"]}
             hidden = {row["location_id"]: True for row in rows if row["hidden"]}
+            completed = {row["location_id"]: True for row in rows if row["completed"]}
             return self.send_json(200, {
                 "important": important,
                 "hidden": hidden,
                 "hiddenOverrides": {row["location_id"]: bool(row["hidden"]) for row in rows},
+                "completed": completed,
                 "importantLocationsCount": len(important),
                 "hiddenLocationsCount": len(hidden),
+                "completedLocationsCount": len(completed),
                 "hasPro": False,
                 "trackedCategoryIds": [],
                 "suggestions": [],
@@ -276,12 +285,33 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         path, query = self.route()
+        completion_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/completed", path)
         hidden_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/hidden", path)
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
         override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
         try:
             payload = self.read_json()
+            if completion_match:
+                location_id = unquote(completion_match.group(1))
+                map_id = self.map_id_from(query, payload)
+                is_completed = payload.get("completed")
+                default_hidden = payload.get("defaultHidden")
+                if not isinstance(is_completed, bool):
+                    raise ValueError("completed must be a boolean")
+                if not isinstance(default_hidden, bool):
+                    raise ValueError("defaultHidden must be provided as a boolean")
+                with connect() as db:
+                    db.execute(
+                        """INSERT INTO marked_locations
+                           (map_id, location_id, important, hidden, completed, updated_at)
+                           VALUES (?, ?, 0, ?, ?, ?)
+                           ON CONFLICT(map_id, location_id)
+                           DO UPDATE SET completed = excluded.completed, updated_at = excluded.updated_at""",
+                        (map_id, location_id, int(default_hidden), int(is_completed), utc_now()),
+                    )
+                return self.send_json(200, {"locationId": location_id, "completed": is_completed})
+
             if location_match:
                 location_id = unquote(location_match.group(1))
                 map_id = self.map_id_from(query, payload)
@@ -437,6 +467,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                     )
                 ):
                     raise ValueError("hiddenOverrides must map marker IDs to booleans")
+                completed_values = payload.get("completed", [])
+                if not isinstance(completed_values, list):
+                    raise ValueError("completed must be an array")
+                completed = list(dict.fromkeys(str(value) for value in completed_values))
                 default_hidden_values = payload.get("defaultHidden")
                 if (
                     not isinstance(default_hidden_values, dict)
@@ -445,6 +479,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                     raise ValueError("defaultHidden must map marker IDs to booleans")
                 if any(location_id not in default_hidden_values for location_id in important):
                     raise ValueError("defaultHidden must include every important marker")
+                if any(location_id not in default_hidden_values for location_id in completed):
+                    raise ValueError("defaultHidden must include every completed marker")
                 custom_values = payload.get("custom", [])
                 if not isinstance(custom_values, list) or not all(isinstance(value, dict) for value in custom_values):
                     raise ValueError("custom must be an array of marker objects")
@@ -462,6 +498,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                     overrides = []
                 now = utc_now()
                 with connect() as db:
+                    db.execute(
+                        "UPDATE marked_locations SET completed = 0, updated_at = ? WHERE map_id = ?",
+                        (now, map_id),
+                    )
                     if has_hidden or has_hidden_overrides:
                         statuses = {}
                         for location_id in important:
@@ -516,6 +556,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                                 for location_id in important
                             ],
                         )
+                    db.executemany(
+                        """INSERT INTO marked_locations
+                           (map_id, location_id, important, hidden, completed, updated_at)
+                           VALUES (?, ?, 0, ?, 1, ?)
+                           ON CONFLICT(map_id, location_id)
+                           DO UPDATE SET completed = 1, updated_at = excluded.updated_at""",
+                        [
+                            (map_id, location_id, int(default_hidden_values.get(location_id, False)), now)
+                            for location_id in completed
+                        ],
+                    )
                     db.execute("DELETE FROM custom_markers WHERE map_id = ?", (map_id,))
                     db.executemany(
                         """INSERT INTO custom_markers
@@ -539,6 +590,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                         )
                 return self.send_json(200, {
                     "important": len(important),
+                    "completed": len(completed),
                     "hidden": len(hidden) if has_hidden else None,
                     "customMarkers": len(markers),
                     "markerOverrides": len(overrides) if override_values is not None else None,

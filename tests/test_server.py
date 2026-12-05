@@ -71,12 +71,13 @@ class DatabaseMigrationTests(unittest.TestCase):
                         "SELECT map_id, location_id, name, type_slug, description, updated_at FROM marker_overrides"
                     ).fetchone()
                     statuses = db.execute(
-                        "SELECT location_id, important, hidden, updated_at FROM marked_locations ORDER BY location_id"
+                        "SELECT location_id, important, hidden, completed, updated_at FROM marked_locations ORDER BY location_id"
                     ).fetchall()
                     custom_markers = db.execute("SELECT id, name FROM custom_markers").fetchall()
 
             self.assertIn("important", columns)
             self.assertIn("hidden", columns)
+            self.assertIn("completed", columns)
             self.assertNotIn("found", columns)
             self.assertIsNotNone(override_table)
             self.assertNotIn("latitude", override_columns)
@@ -87,10 +88,13 @@ class DatabaseMigrationTests(unittest.TestCase):
                 (115, "default-1", "Edited", "1732", "Details", "updated"),
             )
             self.assertEqual(
-                [(row["location_id"], row["important"], row["hidden"], row["updated_at"]) for row in statuses],
                 [
-                    ("important-marker", 1, 0, "2026-01-01"),
-                    ("unmarked-marker", 0, 0, "2026-01-02"),
+                    (row["location_id"], row["important"], row["hidden"], row["completed"], row["updated_at"])
+                    for row in statuses
+                ],
+                [
+                    ("important-marker", 1, 0, 0, "2026-01-01"),
+                    ("unmarked-marker", 0, 0, 0, "2026-01-02"),
                 ],
             )
             self.assertEqual([(row["id"], row["name"]) for row in custom_markers], [("custom-1", "My marker")])
@@ -294,6 +298,78 @@ class MarkerOverrideApiTests(unittest.TestCase):
                 (location_id,),
             ).fetchone()
         self.assertEqual(tuple(row), (0, 0))
+
+    def test_completion_is_persisted_independently_and_preserves_defaults(self):
+        location_id = "job-marker"
+        status, response = self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}/completed",
+            {"mapId": 115, "completed": True},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("defaultHidden", response["error"])
+
+        status, saved = self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}/completed",
+            {"mapId": 115, "completed": True, "defaultHidden": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(saved["completed"])
+
+        status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertEqual(status, 200)
+        self.assertEqual(state["completed"], {location_id: True})
+        self.assertIn(location_id, state["hidden"])
+        self.assertNotIn(location_id, state["important"])
+
+        self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}",
+            {"mapId": 115, "defaultHidden": True},
+        )
+        self.request_json(
+            "PUT",
+            f"/api/v1/user/locations/{location_id}/completed",
+            {"mapId": 115, "completed": False, "defaultHidden": True},
+        )
+        with server.connect() as db:
+            row = db.execute(
+                "SELECT important, hidden, completed FROM marked_locations WHERE map_id = 115 AND location_id = ?",
+                (location_id,),
+            ).fetchone()
+        self.assertEqual(tuple(row), (1, 1, 0))
+
+    def test_import_restores_and_clears_completed_markers(self):
+        location_id = "job-marker"
+        status, imported = self.request_json("POST", "/api/v1/user/import", {
+            "mapId": 115,
+            "important": [location_id],
+            "completed": [location_id],
+            "hiddenOverrides": {location_id: True},
+            "defaultHidden": {location_id: True},
+            "custom": [],
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(imported["completed"], 1)
+
+        _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertIn(location_id, state["completed"])
+        self.assertIn(location_id, state["important"])
+        self.assertIn(location_id, state["hidden"])
+
+        self.request_json("POST", "/api/v1/user/import", {
+            "mapId": 115,
+            "important": [],
+            "completed": [],
+            "hiddenOverrides": {location_id: True},
+            "defaultHidden": {location_id: True},
+            "custom": [],
+        })
+        _status, state = self.request_json("GET", "/api/v1/user/map-data/115")
+        self.assertNotIn(location_id, state["completed"])
+        self.assertNotIn(location_id, state["important"])
+        self.assertIn(location_id, state["hidden"])
 
     def test_importance_row_copies_default_hidden_and_db_override_wins(self):
         location_id = "job-marker"

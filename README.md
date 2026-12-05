@@ -44,10 +44,11 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Search, category, and marker filters with All, Highlight Important, Only Important, and admin-only Show Hidden views; category counts exclude hidden pins outside admin mode
 - Sidebar category filter selections are stored per browser; marker hide/unhide overrides are shared through SQLite
 - Unlimited important-location tracking with `!` badges on important pins
+- Mark Jobs & Activities pins complete independently of importance; completed pins show a checkmark and remain full opacity. Completion state is stored in SQLite.
 - Jobs & Activities and Fixer pins are hidden by default; admin hide/unhide overrides are saved per pin in SQLite and take precedence over JSON defaults
 - Edit notes on default markers; editing their names/categories and resetting edits require admin mode, while source coordinates and regions stay fixed
 - Add, edit, and delete custom markers that use their selected category's icon and filters
-- Import and export important and hidden markers, custom markers, and default marker overrides as JSON
+- Import and export importance and completion states, hidden markers, custom markers, and default marker overrides as JSON
 - Persistent SQLite storage instead of browser sessions
 - Single-user setup with a lightweight admin mode to help prevent accidental changes
 - Self-hosted with Docker Compose, Traefik, and Nginx
@@ -204,7 +205,7 @@ The updater preserves local category overrides. MapGenie category `1724` is disp
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend, local map details, and marker data; proxies `/api` on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores importance marks, per-pin visibility overrides, custom markers, and default marker overrides |
+| SQLite | Stores importance and completion states, per-pin visibility overrides, custom markers, and default marker overrides |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, API, marker data, and marker sprite are served locally.

@@ -41,6 +41,7 @@
   let entryBySlug = new Map();
   let activeTypes = new Set();
   let important = new Set();
+  let completed = new Set();
   let hidden = new Set();
   let hiddenOverrides = new Map();
   let adminMode = false;
@@ -71,6 +72,7 @@
 
   function applyMapState(mapState) {
     important = new Set(Object.keys(mapState.important || {}));
+    completed = new Set(Object.keys(mapState.completed || {}));
     const savedOverrides = mapState.hiddenOverrides;
     if (savedOverrides && typeof savedOverrides === "object" && !Array.isArray(savedOverrides)) {
       hiddenOverrides = new Map(Object.entries(savedOverrides).map(([slug, value]) => {
@@ -101,6 +103,12 @@
 
   function progressKey(item) {
     return String(item.custom ? item.id : item.slug);
+  }
+
+  function isJobActivityItem(item) {
+    if (!item || item.custom) return false;
+    const type = typeBySlug.get(item.type);
+    return typeBySlug.get(type?.parent)?.name === "Jobs & Activities";
   }
 
   function showToast(text) {
@@ -165,8 +173,12 @@
     rootStyle.setProperty("--sidebar-marker-sprite-height", `${height * sidebarScale}px`);
   }
 
-  function pinHtml(type, isDimmed = false, isImportant = false) {
-    const classes = [isDimmed && "not-important", isImportant && "is-important"].filter(Boolean).join(" ");
+  function pinHtml(type, isDimmed = false, isImportant = false, isCompleted = false) {
+    const classes = [
+      isDimmed && !isCompleted && "not-important",
+      isImportant && "is-important",
+      isCompleted && "is-complete"
+    ].filter(Boolean).join(" ");
     if (!type?.icon) return `<div class="custom-pin ${classes}">+</div>`;
     return `<div class="map-pin ${classes}" style="background-position:-${type.icon.offsetX}px -${type.icon.offsetY}px"></div>`;
   }
@@ -175,13 +187,14 @@
     const type = typeBySlug.get(item.type);
     const key = progressKey(item);
     const isImportant = important.has(key);
-    const isDimmed = state.progressFilter === "highlight-important" && !isImportant;
+    const isCompleted = isJobActivityItem(item) && completed.has(key);
+    const isDimmed = state.progressFilter === "highlight-important" && !isImportant && !isCompleted;
     if (!type?.icon) {
-      return L.divIcon({ className: "", html: pinHtml(null, isDimmed, isImportant), iconSize: [30, 39], iconAnchor: [15, 39] });
+      return L.divIcon({ className: "", html: pinHtml(null, isDimmed, isImportant, isCompleted), iconSize: [30, 39], iconAnchor: [15, 39] });
     }
     return L.divIcon({
       className: "",
-      html: pinHtml(type, isDimmed, isImportant),
+      html: pinHtml(type, isDimmed, isImportant, isCompleted),
       iconSize: [type.icon.width, type.icon.height],
       iconAnchor: [type.icon.anchorX ?? type.icon.width / 2, type.icon.anchorY ?? type.icon.height]
     });
@@ -639,9 +652,15 @@
     descriptionElement.hidden = !description?.trim();
     renderRelatedSummary(description || "");
     const isImportant = important.has(progressKey(item));
+    const isCompletable = isJobActivityItem(item);
+    const isCompleted = isCompletable && completed.has(progressKey(item));
     const isHidden = !item.custom && hidden.has(progressKey(item));
     detailElement("#importantButton").textContent = isImportant ? "Important" : "Mark as important";
     detailElement("#importantButton").classList.toggle("is-important", isImportant);
+    detailElement("#completeButton").hidden = !isCompletable;
+    detailElement("#completeButton").textContent = isCompleted ? "Mark as incomplete" : "Mark as complete";
+    detailElement("#completeButton").classList.toggle("is-completed", isCompleted);
+    detailElement("#completeButton").setAttribute("aria-pressed", String(isCompleted));
     detailElement("#hiddenButton").hidden = item.custom || !adminMode;
     detailElement("#hiddenButton").textContent = isHidden ? "Unhide" : "Hide";
     detailElement("#hiddenButton").setAttribute("aria-pressed", String(isHidden));
@@ -684,6 +703,35 @@
       if (wasImportant) important.delete(key); else important.add(key);
       renderMarkers(); openDetails(selectedId);
       showToast(wasImportant ? "Importance mark removed" : "Location marked as important");
+    } catch (error) {
+      showToast(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function toggleCompleted() {
+    if (!selectedId) return;
+    const item = getItem(selectedId);
+    if (!isJobActivityItem(item)) return;
+    const key = progressKey(item);
+    const wasCompleted = completed.has(key);
+    const button = elements.details.querySelector("#completeButton");
+    button.disabled = true;
+    try {
+      const saved = await apiFetch(`/api/v1/user/locations/${encodeURIComponent(key)}/completed`, {
+        method: "PUT",
+        body: JSON.stringify({
+          mapId: MAP_ID,
+          completed: !wasCompleted,
+          defaultHidden: item.defaultHidden === true
+        })
+      });
+      if (saved.completed !== !wasCompleted) throw new Error("Completion state was not saved");
+      if (saved.completed) completed.add(key); else completed.delete(key);
+      renderMarkers();
+      openDetails(selectedId);
+      showToast(saved.completed ? "Marked as complete" : "Marked as incomplete");
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -1018,9 +1066,10 @@
 
   function exportData() {
     const payload = {
-      version: 6,
+      version: 7,
       exportedAt: new Date().toISOString(),
       important: [...important],
+      completed: [...completed],
       hidden: [...hidden],
       hiddenOverrides: Object.fromEntries(hiddenOverrides),
       custom: state.custom,
@@ -1037,6 +1086,7 @@
       const payload = JSON.parse(await file.text());
       const importantLocations = payload.important ?? payload.found;
       if (!Array.isArray(importantLocations) || !Array.isArray(payload.custom)) throw new Error("Invalid backup format");
+      if (payload.completed !== undefined && !Array.isArray(payload.completed)) throw new Error("Invalid completed markers in backup");
       if (payload.hidden !== undefined && !Array.isArray(payload.hidden)) throw new Error("Invalid hidden markers in backup");
       if (payload.hiddenOverrides !== undefined && (
         !payload.hiddenOverrides
@@ -1050,6 +1100,7 @@
         body: JSON.stringify({
           mapId: MAP_ID,
           important: importantLocations,
+          completed: payload.completed ?? [],
           ...(payload.hidden !== undefined ? { hidden: payload.hidden } : {}),
           ...(payload.hiddenOverrides !== undefined ? { hiddenOverrides: payload.hiddenOverrides } : {}),
           defaultHidden: defaultHiddenMap(payload.custom),
@@ -1158,6 +1209,7 @@
       focusLocation(link.dataset.locationId);
     });
     $("#importantButton").addEventListener("click", toggleImportant);
+    $("#completeButton").addEventListener("click", toggleCompleted);
     $("#hiddenButton").addEventListener("click", toggleHidden);
     $("#addMarkerButton").addEventListener("click", beginAddMode);
     $("#editMarkerButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
