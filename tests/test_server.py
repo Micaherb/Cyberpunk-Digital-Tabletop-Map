@@ -102,7 +102,9 @@ class DatabaseMigrationTests(unittest.TestCase):
                     override = server._find_location(db, 115, "default-1")
                     statuses = db.execute(
                         """SELECT id, important, hidden, completed, updated_at
-                           FROM locations WHERE slug IS NULL AND is_custom = 0 ORDER BY id"""
+                           FROM locations
+                           WHERE id IN ('important-marker', 'unmarked-marker')
+                           ORDER BY id"""
                     ).fetchall()
                     custom_marker = db.execute(
                         "SELECT * FROM locations WHERE id = 'custom-1'"
@@ -132,6 +134,65 @@ class DatabaseMigrationTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(json.loads(custom_marker["metadata_json"])["name"], "My marker")
+            self.assertTrue(json.loads(custom_marker["metadata_json"])["custom"])
+            self.assertEqual(custom_marker["locked"], 0)
+
+    def test_locations_schema_migrates_custom_identity_and_default_locks(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "night-city.db"
+            connection = sqlite3.connect(database_path)
+            connection.executescript(
+                """
+                CREATE TABLE locations (
+                    id TEXT NOT NULL,
+                    map_id INTEGER NOT NULL,
+                    slug TEXT,
+                    is_custom INTEGER NOT NULL DEFAULT 0,
+                    important INTEGER NOT NULL DEFAULT 0,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    default_hidden INTEGER NOT NULL DEFAULT 0,
+                    is_modified INTEGER NOT NULL DEFAULT 0,
+                    metadata_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (map_id, id),
+                    UNIQUE (map_id, slug)
+                );
+                CREATE INDEX idx_locations_map ON locations (map_id);
+                INSERT INTO locations VALUES
+                    ('builtin', 115, '123', 0, 1, 1, 1, 0, 1,
+                     '{"name":"Built-in"}', 'created', 'updated');
+                INSERT INTO locations VALUES
+                    ('custom', 115, NULL, 1, 0, 0, 0, 0, 0,
+                     '{"name":"Custom"}', 'created', 'updated');
+                """
+            )
+            connection.commit()
+            connection.close()
+
+            with patch.object(server, "DATABASE_PATH", str(database_path)):
+                with server.connect() as db:
+                    server.create_locations_table(db)
+                    columns = {
+                        row["name"] for row in db.execute("PRAGMA table_info(locations)")
+                    }
+                    builtin = db.execute(
+                        "SELECT * FROM locations WHERE id = 'builtin'"
+                    ).fetchone()
+                    custom = db.execute(
+                        "SELECT * FROM locations WHERE id = 'custom'"
+                    ).fetchone()
+
+            self.assertIn("locked", columns)
+            self.assertNotIn("is_custom", columns)
+            self.assertEqual(builtin["locked"], 1)
+            self.assertEqual(builtin["important"], 1)
+            self.assertEqual(builtin["hidden"], 1)
+            self.assertEqual(builtin["completed"], 1)
+            self.assertEqual(builtin["is_modified"], 1)
+            self.assertEqual(custom["locked"], 0)
+            self.assertTrue(json.loads(custom["metadata_json"])["custom"])
 
     def test_startup_only_seeds_when_locations_table_is_empty(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -348,6 +409,94 @@ class MarkerOverrideApiTests(unittest.TestCase):
         self.assertTrue(marker["important"])
         self.assertEqual(marker["notes"], "Custom notes")
 
+    def test_admin_locking_and_locked_pin_deletion_rules(self):
+        _status, response = self.request_json("GET", "/api/v1/locations?mapId=115")
+        default = next(location for location in response["locations"] if location["slug"] == "default-1")
+        self.assertTrue(default["locked"])
+
+        status, _response = self.request_json(
+            "PUT",
+            f"/api/v1/locations/{default['slug']}/lock",
+            {"mapId": 115, "locked": False},
+        )
+        self.assertEqual(status, 403)
+        status, _response = self.request_json(
+            "DELETE",
+            f"/api/v1/locations/{default['slug']}?mapId=115",
+            {"mapId": 115},
+        )
+        self.assertEqual(status, 403)
+
+        status, response = self.request_json(
+            "PUT",
+            f"/api/v1/locations/{default['slug']}/lock",
+            {"mapId": 115, "locked": False, "adminPassword": "1234"},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(response["locked"])
+        status, response = self.request_json(
+            "DELETE",
+            f"/api/v1/locations/{default['slug']}?mapId=115",
+            {"mapId": 115},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["deleted"])
+
+        status, locked_marker = self.request_json("POST", "/api/v1/user/custom-markers", {
+            "mapId": 115,
+            "name": "Locked custom location",
+            "type": "1732",
+            "lat": 3,
+            "lng": 4,
+        })
+        self.assertEqual(status, 201)
+        status, _response = self.request_json(
+            "PUT",
+            f"/api/v1/locations/{locked_marker['id']}/lock",
+            {"mapId": 115, "locked": True, "adminPassword": "1234"},
+        )
+        self.assertEqual(status, 200)
+        status, _response = self.request_json(
+            "DELETE",
+            f"/api/v1/user/custom-markers/{locked_marker['id']}?mapId=115",
+            {"mapId": 115},
+        )
+        self.assertEqual(status, 403)
+        status, response = self.request_json(
+            "DELETE",
+            f"/api/v1/user/custom-markers/{locked_marker['id']}?mapId=115",
+            {"mapId": 115, "adminPassword": "1234"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["deleted"])
+
+        status, response = self.request_json(
+            "DELETE",
+            "/api/v1/locations/917797?mapId=115",
+            {"mapId": 115, "adminPassword": "1234"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["deleted"])
+
+    def test_custom_markers_start_unlocked_and_can_be_deleted(self):
+        status, marker = self.request_json("POST", "/api/v1/user/custom-markers", {
+            "mapId": 115,
+            "name": "Custom location",
+            "type": "1732",
+            "lat": 3,
+            "lng": 4,
+        })
+        self.assertEqual(status, 201)
+        self.assertFalse(marker["locked"])
+
+        status, response = self.request_json(
+            "DELETE",
+            f"/api/v1/user/custom-markers/{marker['id']}?mapId=115",
+            {"mapId": 115},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(response["deleted"])
+
     def test_reset_clears_user_data_and_preserves_admin_password(self):
         with server.connect() as db:
             server._insert_placeholder_location(
@@ -362,10 +511,10 @@ class MarkerOverrideApiTests(unittest.TestCase):
             )
             db.execute(
                 """INSERT INTO locations
-                   (id, map_id, slug, is_custom, important, hidden, completed,
+                   (id, map_id, slug, locked, important, hidden, completed,
                     default_hidden, is_modified, metadata_json, created_at, updated_at)
-                   VALUES ('custom-1', 115, NULL, 1, 0, 0, 0, 0, 0,
-                           '{"id":"custom-1","name":"My marker"}', 'created', 'updated')"""
+                   VALUES ('custom-1', 115, NULL, 0, 0, 0, 0, 0, 0,
+                           '{"id":"custom-1","name":"My marker","custom":true}', 'created', 'updated')"""
             )
             default_row = server._insert_placeholder_location(db, 115, "marker-2")
             metadata = json.loads(default_row["metadata_json"])

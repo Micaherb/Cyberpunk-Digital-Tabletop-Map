@@ -2,14 +2,13 @@ import json
 from datetime import datetime, timezone
 
 
-def create_locations_table(db):
-    db.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS locations (
+def _create_locations_table(db):
+    db.execute(
+        """CREATE TABLE locations (
             id TEXT NOT NULL,
             map_id INTEGER NOT NULL,
             slug TEXT,
-            is_custom INTEGER NOT NULL DEFAULT 0 CHECK (is_custom IN (0, 1)),
+            locked INTEGER NOT NULL DEFAULT 0 CHECK (locked IN (0, 1)),
             important INTEGER NOT NULL DEFAULT 0 CHECK (important IN (0, 1)),
             hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
             completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
@@ -20,10 +19,65 @@ def create_locations_table(db):
             updated_at TEXT NOT NULL,
             PRIMARY KEY (map_id, id),
             UNIQUE (map_id, slug)
-        );
-        CREATE INDEX IF NOT EXISTS idx_locations_map ON locations (map_id);
-        """
+        )"""
     )
+    db.execute("CREATE INDEX idx_locations_map ON locations (map_id)")
+
+
+def create_locations_table(db):
+    table_exists = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'locations'"
+    ).fetchone()
+    if not table_exists:
+        _create_locations_table(db)
+        return
+
+    columns = [row[1] for row in db.execute("PRAGMA table_info(locations)")]
+    if "locked" in columns and "is_custom" not in columns:
+        db.execute("CREATE INDEX IF NOT EXISTS idx_locations_map ON locations (map_id)")
+        return
+
+    rows = db.execute("SELECT * FROM locations").fetchall()
+    legacy_rows = [
+        dict(zip(columns, row))
+        if not hasattr(row, "keys")
+        else dict(row)
+        for row in rows
+    ]
+    db.execute("DROP INDEX IF EXISTS idx_locations_map")
+    db.execute("ALTER TABLE locations RENAME TO locations_legacy")
+    _create_locations_table(db)
+    for row in legacy_rows:
+        metadata = json.loads(row["metadata_json"])
+        if not isinstance(metadata, dict):
+            raise RuntimeError("locations contains invalid metadata JSON")
+        custom = bool(row.get("is_custom", False) or metadata.get("custom", False))
+        if custom:
+            metadata["custom"] = True
+        else:
+            metadata.pop("custom", None)
+        locked = bool(row["locked"]) if "locked" in row else row["slug"] is not None
+        db.execute(
+            """INSERT INTO locations
+               (id, map_id, slug, locked, important, hidden, completed,
+                default_hidden, is_modified, metadata_json, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                row["id"],
+                row["map_id"],
+                row["slug"],
+                int(locked),
+                row["important"],
+                row["hidden"],
+                row["completed"],
+                row["default_hidden"],
+                row["is_modified"],
+                json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
+                row["created_at"],
+                row["updated_at"],
+            ),
+        )
+    db.execute("DROP TABLE locations_legacy")
 
 
 def location_from_row(row):
@@ -32,7 +86,8 @@ def location_from_row(row):
         "id": row["id"],
         "mapId": row["map_id"],
         "slug": row["slug"],
-        "custom": bool(row["is_custom"]),
+        "custom": bool(location.get("custom")),
+        "locked": bool(row["locked"]),
         "important": bool(row["important"]),
         "hidden": bool(row["hidden"]),
         "completed": bool(row["completed"]),
@@ -56,9 +111,9 @@ def insert_default_locations(db, markers, details, map_id):
         default_hidden = marker.get("defaultHidden") is True
         cursor = db.execute(
             """INSERT OR IGNORE INTO locations
-               (id, map_id, slug, is_custom, important, hidden, completed,
+               (id, map_id, slug, locked, important, hidden, completed,
                 default_hidden, is_modified, metadata_json, created_at, updated_at)
-               VALUES (?, ?, ?, 0, 0, ?, 0, ?, 0, ?, ?, ?)""",
+               VALUES (?, ?, ?, 1, 0, ?, 0, ?, 0, ?, ?, ?)""",
             (
                 str(marker["id"]),
                 map_id,
@@ -79,6 +134,7 @@ def insert_custom_location(db, marker, map_id, now=None):
     metadata = {
         "id": marker["id"],
         "name": marker["name"],
+        "custom": True,
         "type": marker["type_slug"],
         "lat": marker["latitude"],
         "lng": marker["longitude"],
@@ -93,9 +149,9 @@ def insert_custom_location(db, marker, map_id, now=None):
     }
     db.execute(
         """INSERT INTO locations
-           (id, map_id, slug, is_custom, important, hidden, completed,
+           (id, map_id, slug, locked, important, hidden, completed,
             default_hidden, is_modified, metadata_json, created_at, updated_at)
-           VALUES (?, ?, NULL, 1, 0, 0, 0, 0, 0, ?, ?, ?)""",
+           VALUES (?, ?, NULL, 0, 0, 0, 0, 0, 0, ?, ?, ?)""",
         (
             marker["id"],
             map_id,

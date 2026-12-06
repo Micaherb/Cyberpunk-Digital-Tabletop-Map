@@ -45,6 +45,7 @@
   let hidden = new Set();
   let hiddenOverrides = new Map();
   let adminMode = false;
+  let adminPassword = "";
   let selectedId = null;
   let addMode = false;
   let toastTimer;
@@ -120,6 +121,7 @@
 
   function setAdminMode(enabled) {
     adminMode = enabled;
+    if (!enabled) adminPassword = "";
     const adminButton = $("#adminButton");
     adminButton.setAttribute("aria-pressed", String(adminMode));
     adminButton.setAttribute("aria-label", adminMode ? "Disable admin mode" : "Enable admin mode");
@@ -705,7 +707,11 @@
     detailElement("#hiddenButton").textContent = isHidden ? "Unhide" : "Hide";
     detailElement("#hiddenButton").setAttribute("aria-pressed", String(isHidden));
     detailElement("#editMarkerButton").hidden = false;
-    detailElement("#deleteCustomButton").hidden = !item.custom;
+    const lockButton = detailElement("#lockLocationButton");
+    lockButton.hidden = !adminMode;
+    lockButton.textContent = item.locked ? "Unlock" : "Lock";
+    const deleteButton = detailElement("#deleteLocationButton");
+    deleteButton.hidden = Boolean(item.locked && !adminMode);
     elements.details.hidden = false;
     elements.details.scrollTop = 0;
     const markerHeight = type?.icon?.height || 44;
@@ -1068,14 +1074,52 @@
     map.getContainer().style.cursor = "";
   }
 
-  async function deleteCustom() {
+  async function toggleLocationLock() {
     const item = getItem(selectedId);
-    if (!item?.custom || !confirm(`Delete “${item.name}”?`)) return;
+    if (!adminMode || !item) return;
     try {
-      await apiFetch(`/api/v1/user/custom-markers/${encodeURIComponent(item.id)}?mapId=${MAP_ID}`, { method: "DELETE" });
-      state.custom = state.custom.filter(entry => entry.id !== selectedId);
-      important.delete(progressKey(item));
-      closeDetails(); refreshEntries(); renderFilters(); renderMarkers(); showToast("Custom marker deleted");
+      const saved = await apiFetch(`/api/v1/locations/${encodeURIComponent(progressKey(item))}/lock`, {
+        method: "PUT",
+        body: JSON.stringify({ mapId: MAP_ID, locked: !item.locked, adminPassword })
+      });
+      item.locked = saved.locked;
+      openDetails(selectedId, { autoPan: false });
+      showToast(saved.locked ? "Pin locked" : "Pin unlocked");
+    } catch (error) {
+      showToast(error.message);
+    }
+  }
+
+  async function deleteLocation() {
+    const item = getItem(selectedId);
+    if (!item || (item.locked && !adminMode) || !confirm(`Delete “${item.name}”?`)) return;
+    try {
+      const endpoint = item.custom
+        ? `/api/v1/user/custom-markers/${encodeURIComponent(item.id)}?mapId=${MAP_ID}`
+        : `/api/v1/locations/${encodeURIComponent(progressKey(item))}?mapId=${MAP_ID}`;
+      await apiFetch(endpoint, {
+        method: "DELETE",
+        body: JSON.stringify({ mapId: MAP_ID, ...(adminMode ? { adminPassword } : {}) })
+      });
+      const key = progressKey(item);
+      if (item.custom) {
+        state.custom = state.custom.filter(entry => entry.id !== item.id);
+      } else {
+        baseMarkers.delete(String(item.slug));
+        delete baseLocationDetails[String(item.slug)];
+        delete locationDetails[String(item.slug)];
+        markerOverrides.delete(String(item.slug));
+        applyMarkerOverrides();
+      }
+      important.delete(key);
+      completed.delete(key);
+      hidden.delete(key);
+      hiddenOverrides.delete(key);
+      closeDetails();
+      refreshEntries();
+      renderFilters();
+      renderMarkers();
+      showToast("Pin deleted");
     } catch (error) { showToast(error.message); }
   }
 
@@ -1181,22 +1225,26 @@
       submit.disabled = true;
       try {
         if (updatingPassword) {
+          const newPassword = $("#adminNewPassword").value;
           await apiFetch("/api/v1/admin/password", {
             method: "POST",
             body: JSON.stringify({
               currentPassword: $("#adminCurrentPassword").value,
-              newPassword: $("#adminNewPassword").value
+              newPassword
             })
           });
+          adminPassword = newPassword;
           $("#adminCurrentPassword").value = "";
           $("#adminNewPassword").value = "";
           $("#adminDialog").close();
           showToast("Admin password updated");
         } else {
+          const password = $("#adminPassword").value;
           await apiFetch("/api/v1/admin/login", {
             method: "POST",
-            body: JSON.stringify({ password: $("#adminPassword").value })
+            body: JSON.stringify({ password })
           });
+          adminPassword = password;
           setAdminMode(true);
           $("#adminDialog").close();
           showToast("Admin mode enabled");
@@ -1236,7 +1284,8 @@
     $("#hiddenButton").addEventListener("click", toggleHidden);
     $("#addMarkerButton").addEventListener("click", beginAddMode);
     $("#editMarkerButton").addEventListener("click", () => openMarkerDialog(getItem(selectedId)));
-    $("#deleteCustomButton").addEventListener("click", deleteCustom);
+    $("#lockLocationButton").addEventListener("click", toggleLocationLock);
+    $("#deleteLocationButton").addEventListener("click", deleteLocation);
     $("#markerForm").addEventListener("submit", saveMarker);
     $("#dataButton").addEventListener("click", () => {
       if (adminMode) $("#dataDialog").showModal();

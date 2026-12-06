@@ -47,7 +47,7 @@ Upstream map-data refreshes are reviewed and documented before they are merged. 
 - Mark Jobs & Activities pins complete independently of importance; completed pins show a checkmark and remain full opacity. Completion state is stored in SQLite.
 - Jobs & Activities and Fixer pins are hidden by default; each location's metadata and mutable state are stored together in SQLite
 - Edit notes on default markers; editing their names/categories requires admin mode, while source coordinates and regions stay fixed
-- Add, edit, and delete custom markers that use their selected category's icon and filters
+- Add, edit, and delete custom markers that use their selected category's icon and filters; built-in pins start locked, admins can lock or unlock any pin, and non-admins can delete only unlocked pins
 - Admin-only import/export of importance and completion states, hidden markers, custom markers, and default marker overrides as JSON
 - Admin-only Reset to Defaults reruns the updater, replacing location rows with current upstream defaults while preserving the admin password
 - Persistent SQLite storage instead of browser sessions
@@ -212,7 +212,7 @@ Use `[Rite of Passage](nc:605284)` to link to a built-in marker by its numeric s
 | Traefik | Terminates TLS, obtains and renews Let's Encrypt certificates, redirects HTTP to HTTPS, and serves HTTP/2 |
 | Nginx | Serves the frontend and immutable map structure; proxies location and state APIs on the private Docker network; and caches the Morning tile proxy in the browser |
 | Python service | Provides the small REST API using only the Python standard library |
-| SQLite | Stores built-in and custom locations, metadata, importance, visibility, completion, and edit state in one `locations` table |
+| SQLite | Stores built-in and custom locations, metadata, lock state, importance, visibility, completion, and edit state in one `locations` table; custom identity is retained in location metadata |
 | Docker Compose | Runs the frontend and API services and manages persistent storage |
 
 In TLS mode, Traefik exposes public ports `80` and `443`. Nginx also binds to `127.0.0.1:8081` for host-local access, while the API remains available only on the private Docker network. The frontend, database-backed location API, immutable map structure, and marker sprite are served locally.
@@ -253,9 +253,11 @@ DELETE /api/v1/user/locations/:locationId
 DELETE /api/v1/user/locations?mapId=115
 PUT    /api/v1/user/locations/:locationId/hidden
 DELETE /api/v1/user/locations/:locationId/hidden
+PUT    /api/v1/locations/:locationId/lock
+DELETE /api/v1/locations/:locationId
 ```
 
-The locations API returns marker metadata and state from SQLite. Importance, visibility, completion, and edits update the same row; category filter checkboxes remain browser-local.
+The locations API returns marker metadata and state from SQLite. Importance, visibility, completion, lock state, and edits update the same row; category filter checkboxes remain browser-local. Lock changes and deletion of locked pins require the admin password.
 
 Custom marker and backup routes:
 

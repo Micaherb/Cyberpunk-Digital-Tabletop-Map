@@ -62,9 +62,11 @@ class LocationSeedingTests(unittest.TestCase):
         added = db.execute("SELECT * FROM locations WHERE slug = '101'").fetchone()
         self.assertEqual(json.loads(existing["metadata_json"])["name"], "Edited name")
         self.assertEqual(existing["important"], 1)
+        self.assertEqual(existing["locked"], 1)
         self.assertTrue(existing["default_hidden"])
         self.assertTrue(existing["hidden"])
         self.assertEqual(json.loads(added["metadata_json"])["name"], "New location")
+        self.assertEqual(added["locked"], 1)
 
 
 if __name__ == "__main__":

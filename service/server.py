@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import re
@@ -74,12 +75,28 @@ def _find_location(db, map_id, location_key):
     ).fetchone()
 
 
+def _is_custom_location(row):
+    return bool(row and location_from_row(row)["custom"])
+
+
+def _is_admin_request(db, payload):
+    password = payload.get("adminPassword")
+    if not isinstance(password, str):
+        return False
+    row = db.execute(
+        "SELECT value FROM app_settings WHERE key = 'admin_password'"
+    ).fetchone()
+    return bool(
+        row
+        and hmac.compare_digest(password.encode("utf-8"), row["value"].encode("utf-8"))
+    )
+
+
 def _insert_placeholder_location(
     db,
     map_id,
     location_id,
     *,
-    custom=False,
     metadata=None,
     default_hidden=False,
 ):
@@ -87,13 +104,12 @@ def _insert_placeholder_location(
     now = utc_now()
     db.execute(
         """INSERT OR IGNORE INTO locations
-           (id, map_id, slug, is_custom, important, hidden, completed,
+           (id, map_id, slug, locked, important, hidden, completed,
             default_hidden, is_modified, metadata_json, created_at, updated_at)
-           VALUES (?, ?, NULL, ?, 0, ?, 0, ?, 0, ?, ?, ?)""",
+           VALUES (?, ?, NULL, 0, 0, ?, 0, ?, 0, ?, ?, ?)""",
         (
             location_id,
             map_id,
-            int(custom),
             int(default_hidden),
             int(default_hidden),
             json.dumps(metadata or {"id": location_id, "name": location_id}, ensure_ascii=False),
@@ -117,6 +133,7 @@ def _migrate_legacy_data(db):
             metadata = {
                 "id": row["id"],
                 "name": row["name"],
+                "custom": True,
                 "type": row["type_slug"],
                 "lat": row["latitude"],
                 "lng": row["longitude"],
@@ -133,9 +150,9 @@ def _migrate_legacy_data(db):
             created_at = row["created_at"] if "created_at" in columns else now
             db.execute(
                 """INSERT OR IGNORE INTO locations
-                   (id, map_id, slug, is_custom, important, hidden, completed,
+                   (id, map_id, slug, locked, important, hidden, completed,
                     default_hidden, is_modified, metadata_json, created_at, updated_at)
-                   VALUES (?, ?, NULL, 1, 0, 0, 0, 0, 0, ?, ?, ?)""",
+                   VALUES (?, ?, NULL, 0, 0, 0, 0, 0, 0, ?, ?, ?)""",
                 (
                     str(row["id"]),
                     row["map_id"],
@@ -389,34 +406,43 @@ class ApiHandler(BaseHTTPRequestHandler):
             with connect() as db:
                 rows = db.execute(
                     """SELECT * FROM locations
-                       WHERE map_id = ? AND (is_custom = 1 OR slug IS NOT NULL)
-                       ORDER BY is_custom, created_at, id""",
+                       WHERE map_id = ?
+                       ORDER BY created_at, id""",
                     (map_id,),
                 ).fetchall()
-            return self.send_json(200, {"locations": [location_from_row(row) for row in rows]})
+            locations = [
+                location_from_row(row)
+                for row in rows
+                if row["slug"] is not None or _is_custom_location(row)
+            ]
+            return self.send_json(200, {"locations": locations})
 
         if path == "/api/v1/user/custom-markers":
             map_id = self.map_id_from(query)
             with connect() as db:
                 rows = db.execute(
-                    "SELECT * FROM locations WHERE map_id = ? AND is_custom = 1 ORDER BY created_at",
+                    "SELECT * FROM locations WHERE map_id = ? AND slug IS NULL ORDER BY created_at",
                     (map_id,),
                 ).fetchall()
-            return self.send_json(200, {"markers": [_custom_marker_from_row(row) for row in rows]})
+            markers = [_custom_marker_from_row(row) for row in rows if _is_custom_location(row)]
+            return self.send_json(200, {"markers": markers})
 
         if path == "/api/v1/user/marker-overrides":
             map_id = self.map_id_from(query)
             with connect() as db:
                 rows = db.execute(
-                    "SELECT * FROM locations WHERE map_id = ? AND is_custom = 0 AND is_modified = 1 ORDER BY slug",
+                    "SELECT * FROM locations WHERE map_id = ? AND slug IS NOT NULL AND is_modified = 1 ORDER BY slug",
                     (map_id,),
                 ).fetchall()
-            return self.send_json(200, {"overrides": [_override_from_row(row) for row in rows]})
+            return self.send_json(200, {
+                "overrides": [_override_from_row(row) for row in rows if not _is_custom_location(row)]
+            })
 
         return self.send_json(404, {"error": "not found"})
 
     def do_PUT(self):
         path, query = self.route()
+        lock_match = re.fullmatch(r"/api/v1/locations/([^/]+)/lock", path)
         completion_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/completed", path)
         hidden_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/hidden", path)
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
@@ -424,6 +450,24 @@ class ApiHandler(BaseHTTPRequestHandler):
         override_match = re.fullmatch(r"/api/v1/user/marker-overrides/([^/]+)", path)
         try:
             payload = self.read_json()
+            if lock_match:
+                locked = payload.get("locked")
+                if not isinstance(locked, bool):
+                    raise ValueError("locked must be a boolean")
+                location_id = unquote(lock_match.group(1))
+                map_id = self.map_id_from(query, payload)
+                with connect() as db:
+                    if not _is_admin_request(db, payload):
+                        return self.send_json(403, {"error": "admin mode is required"})
+                    row = _find_location(db, map_id, location_id)
+                    if row is None:
+                        return self.send_json(404, {"error": "location not found"})
+                    db.execute(
+                        "UPDATE locations SET locked = ?, updated_at = ? WHERE map_id = ? AND id = ?",
+                        (int(locked), utc_now(), map_id, row["id"]),
+                    )
+                return self.send_json(200, {"locationId": location_id, "locked": locked})
+
             if completion_match:
                 location_id = unquote(completion_match.group(1))
                 map_id = self.map_id_from(query, payload)
@@ -495,10 +539,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 marker = validate_marker(payload, marker_id)
                 with connect() as db:
                     row = db.execute(
-                        "SELECT * FROM locations WHERE map_id = ? AND id = ? AND is_custom = 1",
+                        "SELECT * FROM locations WHERE map_id = ? AND id = ?",
                         (marker["map_id"], marker_id),
                     ).fetchone()
-                    if row is None:
+                    if not _is_custom_location(row):
                         return self.send_json(404, {"error": "custom marker not found"})
                     metadata = json.loads(row["metadata_json"])
                     metadata.update({
@@ -529,7 +573,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 override = validate_marker_override(payload, location_id)
                 with connect() as db:
                     row = _find_location(db, override["map_id"], location_id)
-                    if row is None or row["is_custom"]:
+                    if row is None or _is_custom_location(row):
                         row = _insert_placeholder_location(db, override["map_id"], location_id)
                     metadata = json.loads(row["metadata_json"])
                     metadata.update({
@@ -664,7 +708,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                         raise ValueError("defaultHidden must include every marked location")
 
                 with connect() as db:
-                    db.execute("DELETE FROM locations WHERE map_id = ? AND is_custom = 1", (map_id,))
+                    custom_rows = db.execute(
+                        "SELECT * FROM locations WHERE map_id = ? AND slug IS NULL",
+                        (map_id,),
+                    ).fetchall()
+                    for row in custom_rows:
+                        if _is_custom_location(row):
+                            db.execute(
+                                "DELETE FROM locations WHERE map_id = ? AND id = ?",
+                                (map_id, row["id"]),
+                            )
                     for marker in markers:
                         insert_custom_location(
                             db,
@@ -735,7 +788,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                                 value.get("locationId"),
                             )
                             row = _find_location(db, map_id, override["location_id"])
-                            if row and not row["is_custom"]:
+                            if row and not _is_custom_location(row):
                                 metadata = json.loads(row["metadata_json"])
                                 metadata.update({
                                     "name": override["name"],
@@ -768,12 +821,27 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         path, query = self.route()
+        delete_location_match = re.fullmatch(r"/api/v1/locations/([^/]+)", path)
         hidden_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)/hidden", path)
         location_match = re.fullmatch(r"/api/v1/user/locations/([^/]+)", path)
         marker_match = re.fullmatch(r"/api/v1/user/custom-markers/([^/]+)", path)
         try:
             payload = self.read_json()
             map_id = self.map_id_from(query, payload)
+            if delete_location_match:
+                location_id = unquote(delete_location_match.group(1))
+                with connect() as db:
+                    row = _find_location(db, map_id, location_id)
+                    if row is None:
+                        return self.send_json(404, {"error": "location not found"})
+                    if row["locked"] and not _is_admin_request(db, payload):
+                        return self.send_json(403, {"error": "locked locations cannot be deleted"})
+                    db.execute(
+                        "DELETE FROM locations WHERE map_id = ? AND id = ?",
+                        (map_id, row["id"]),
+                    )
+                return self.send_json(200, {"locationId": location_id, "deleted": True})
+
             if location_match:
                 location_id = unquote(location_match.group(1))
                 with connect() as db:
@@ -814,12 +882,18 @@ class ApiHandler(BaseHTTPRequestHandler):
             if marker_match:
                 marker_id = unquote(marker_match.group(1))
                 with connect() as db:
-                    cursor = db.execute(
-                        "DELETE FROM locations WHERE map_id = ? AND id = ? AND is_custom = 1",
+                    row = db.execute(
+                        "SELECT * FROM locations WHERE map_id = ? AND id = ?",
+                        (map_id, marker_id),
+                    ).fetchone()
+                    if not _is_custom_location(row):
+                        return self.send_json(404, {"error": "custom marker not found"})
+                    if row["locked"] and not _is_admin_request(db, payload):
+                        return self.send_json(403, {"error": "locked locations cannot be deleted"})
+                    db.execute(
+                        "DELETE FROM locations WHERE map_id = ? AND id = ?",
                         (map_id, marker_id),
                     )
-                if cursor.rowcount == 0:
-                    return self.send_json(404, {"error": "custom marker not found"})
                 return self.send_json(200, {"id": marker_id, "deleted": True})
 
         except (ValueError, json.JSONDecodeError) as error:
